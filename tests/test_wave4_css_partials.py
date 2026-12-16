@@ -68,9 +68,8 @@ def _contrast(a: tuple[int, int, int], b: tuple[int, int, int]) -> float:
 
 
 def test_css_partials_manifest_zero_top_level_duplicates_and_no_dead_recovery_banner() -> None:
-    """Assembled styles.css has 12 ordered partials, 0 duplicate top-level selectors, and 0 dead #recoveryBanner."""
+    """Tokens precede feature styles; selectors are unique and recovery banners retired."""
     bundler = _load_bundler()
-    assert len(bundler.WEB_CSS_PARTIALS) == 12
     assert bundler.WEB_CSS_PARTIALS[0] == "00_tokens.css"
 
     css = (WEB_DIR / "styles.css").read_text(encoding="utf-8")

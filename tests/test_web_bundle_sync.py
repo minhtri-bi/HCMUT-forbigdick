@@ -1,12 +1,16 @@
-"""Tests for modular frontend bundle sync, 6-layer backend DAG, and P0/P1 HTTP/UI contracts."""
+"""BK Plan source boundaries, deterministic bundles, and HTTP/UI contracts."""
 
 from __future__ import annotations
 
 import ast
 import importlib.util
 import json
+import os
 import re
+import subprocess
 import threading
+from collections.abc import Iterator
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
@@ -23,8 +27,20 @@ from hcmut_planner.domain.models import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-WEB_DIR = REPO_ROOT / "src" / "hcmut_planner" / "web"
+SRC = REPO_ROOT / "src" / "hcmut_planner"
+WEB_DIR = SRC / "web"
 BUNDLER_PATH = REPO_ROOT / "scripts" / "build_web_bundle.py"
+LAYERS = ("domain", "rules", "catalog", "planner", "mybk", "app")
+TRANSPORTS = {
+    "urllib.request",
+    "http.client",
+    "socket",
+    "requests",
+    "httpx",
+    "aiohttp",
+    "playwright",
+    "webbrowser",
+}
 
 
 def _load_bundler_module() -> Any:
@@ -35,165 +51,238 @@ def _load_bundler_module() -> Any:
     return mod
 
 
+def _load_harness_module() -> Any:
+    spec = importlib.util.spec_from_file_location(
+        "check_harness", REPO_ROOT / "scripts" / "check_harness.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def test_web_bundle_matches_modular_js_sources():
-    """src/hcmut_planner/web/app.js & styles.css must match web/js/*.js & web/css/*.css byte-for-byte."""
+    """The bundler owns ordering, source inventory, output bytes, DOM, TDZ and safety checks."""
     bundler = _load_bundler_module()
-    js_dir = WEB_DIR / "js"
-    disk_files = sorted(p.name for p in js_dir.glob("*.js"))
-    assert disk_files == sorted(bundler.WEB_JS_MODULES), (
-        f"Manifest mismatch: disk={disk_files} vs manifest={list(bundler.WEB_JS_MODULES)}"
-    )
-    assert list(bundler.WEB_JS_MODULES) == sorted(bundler.WEB_JS_MODULES), (
-        f"WEB_JS_MODULES manifest out of numeric order: {list(bundler.WEB_JS_MODULES)}"
-    )
-    css_dir = WEB_DIR / "css"
-    disk_css = sorted(p.name for p in css_dir.glob("*.css"))
-    assert disk_css == sorted(bundler.WEB_CSS_PARTIALS), (
-        f"CSS manifest mismatch: disk={disk_css} vs manifest={list(bundler.WEB_CSS_PARTIALS)}"
-    )
-    assert list(bundler.WEB_CSS_PARTIALS) == sorted(bundler.WEB_CSS_PARTIALS), (
-        f"WEB_CSS_PARTIALS manifest out of numeric order: {list(bundler.WEB_CSS_PARTIALS)}"
-    )
-    assert bundler.find_missing_dom_ids(WEB_DIR, js_dir) == []
-    assert bundler.find_tdz_forward_refs(js_dir, bundler.WEB_JS_MODULES) == []
-    assembled = bundler.assemble_web_bundle(js_dir)
-    actual = (WEB_DIR / "app.js").read_text(encoding="utf-8").replace("\r\n", "\n")
-    assert actual == assembled, (
-        "web/app.js is out of sync with web/js/*.js — run `uv run python scripts/build_web_bundle.py`"
-    )
-    assembled_css = bundler.assemble_css_bundle(css_dir)
-    actual_css = (WEB_DIR / "styles.css").read_text(encoding="utf-8").replace("\r\n", "\n")
-    assert actual_css == assembled_css, (
-        "web/styles.css is out of sync with web/css/*.css — run `uv run python scripts/build_web_bundle.py`"
-    )
-    assert bundler.check_css_hygiene(actual_css) == []
-    assert bundler.check_theme_token_sync(WEB_DIR, css_dir, js_dir) == []
-    tm_dir = WEB_DIR / "tm"
-    disk_tm = sorted(p.name for p in tm_dir.iterdir() if p.is_file())
-    assert disk_tm == sorted(bundler.WEB_TM_SOURCES), (
-        f"TM manifest mismatch: disk={disk_tm} vs manifest={list(bundler.WEB_TM_SOURCES)}"
-    )
-    assert list(bundler.WEB_TM_JS_MODULES) == sorted(bundler.WEB_TM_JS_MODULES), (
-        f"WEB_TM_JS_MODULES manifest out of numeric order: {list(bundler.WEB_TM_JS_MODULES)}"
-    )
-    assembled_tm = bundler.assemble_tm_bundle(tm_dir)
-    actual_tm = (
-        (WEB_DIR / "bkplan-dkmh-highlighter.user.js")
-        .read_text(encoding="utf-8")
-        .replace("\r\n", "\n")
-    )
-    assert actual_tm == assembled_tm, (
-        "web/bkplan-dkmh-highlighter.user.js is out of sync with web/tm/* — "
-        "run `uv run python scripts/build_web_bundle.py`"
-    )
-    assert bundler.check_tm_bundle_invariants(actual_tm, actual) == []
-    assert bundler.find_tdz_forward_refs(tm_dir, bundler.WEB_TM_JS_MODULES) == []
     assert bundler.main(["--check"]) == 0
+    declared = {
+        *(WEB_DIR / "js" / name for name in bundler.WEB_JS_MODULES),
+        *(WEB_DIR / "css" / name for name in bundler.WEB_CSS_PARTIALS),
+        *(WEB_DIR / "tm" / name for name in bundler.WEB_TM_SOURCES),
+        bundler.BUNDLE_PATH,
+        bundler.STYLES_BUNDLE_PATH,
+        bundler.TM_BUNDLE_PATH,
+        WEB_DIR / "sfx.js",
+    }
+    stray = [
+        p.relative_to(REPO_ROOT).as_posix()
+        for p in SRC.parent.rglob("*")
+        if p.suffix in {".js", ".css", ".mjs", ".ts"} and p not in declared
+    ]
+    assert not stray, f"Use web/js, web/css or web/tm and register in build_web_bundle.py: {stray}"
+
+
+# Public requests must not trigger workspace recovery; Calendar owns Google's retry protocol.
+FETCH_OWNERS = {
+    "02_state_and_recovery.js": ("probeServerHealth",),
+    "03_api_and_filters.js": ("apiGet", "apiPost", "pollCampusNews"),
+    "10_bkalendar.js": ("fetchGcalWithRetry",),
+    "17_help_updates_and_boot.js": ("loadRecentUpdates",),
+}
+
+
+def _check_fetch_owner(bundler: Any, name: str, source: str) -> None:
+    if "fetch" not in source:
+        return
+    spans = [
+        span
+        for owner in FETCH_OWNERS.get(name, ())
+        if (span := bundler._find_js_function_body_span(source, owner))
+    ]
+    tokens = bundler._tokenize_js(source)
+    for i, token in enumerate(tokens):
+        if token.kind != "ident" or token.value != "fetch":
+            continue
+        if i + 1 < len(tokens) and tokens[i + 1].value == "(":
+            assert any(start < token.offset < end for start, end in spans), (
+                f"{name}:{token.line}: use apiGet/apiPost for session recovery and CSRF handling"
+            )
+
+
+def test_web_fetch_uses_existing_adapters():
+    bundler = _load_bundler_module()
+    for name in bundler.WEB_JS_MODULES:
+        source = (WEB_DIR / "js" / name).read_text(encoding="utf-8")
+        _check_fetch_owner(bundler, name, source)
+
+
+def test_fetch_guard_distinguishes_code_from_strings_and_sibling_functions():
+    bundler = _load_bundler_module()
+    name = "03_api_and_filters.js"
+    adapter = (
+        'function apiGet(url) { return fetch(url); } // fetch("comment")\n'
+        'function pollCampusNews() { function poll() { return fetch("/feed",'
+        ' { credentials: "omit" }); } }\n'
+    )
+    _check_fetch_owner(bundler, name, adapter + 'const help = "fetch()";')
+    with pytest.raises(AssertionError, match="apiGet/apiPost"):
+        _check_fetch_owner(bundler, name, adapter + "function draw() { window.fetch('/api'); }")
+
+
+def _imports(tree: ast.Module, package: str, known: set[str]) -> Iterator[tuple[int, str]]:
+    """Resolve aliases, including `from .. import app` and `from urllib import request`."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield node.lineno, alias.name
+        elif isinstance(node, ast.ImportFrom):
+            target = importlib.util.resolve_name("." * node.level + (node.module or ""), package)
+            children = {f"{target}.{alias.name}" for alias in node.names}
+            if node.module or not children.issubset(known):
+                yield node.lineno, target
+            for child in sorted(children):
+                if child in known or child in TRANSPORTS:
+                    yield node.lineno, child
+
+
+def _check_backend(root: Path) -> None:
+    files: dict[str, Path] = {}
+    for path in sorted(root.parent.rglob("*.py")):
+        assert path.is_relative_to(root), f"{path}: put Python code in hcmut_planner/{LAYERS}"
+        rel = path.relative_to(root)
+        if len(rel.parts) > 1:
+            assert rel.parts[0] in LAYERS, f"{rel}: choose an owning layer from {LAYERS}"
+        name = path.parent if path.name == "__init__.py" else path.with_suffix("")
+        module = ".".join(name.relative_to(root.parent).parts)
+        assert module not in files, f"{rel} shadows {files.get(module)}"
+        files[module] = path
+
+    known = set(files)
+    graph: dict[str, set[str]] = {}
+    for module, path in files.items():
+        text = path.read_text(encoding="utf-8")
+        rel = path.relative_to(root)
+        assert "facade_override" not in text, f"{rel}: import the owning module directly"
+        owner = rel.parts[0]
+        package = ".".join(path.parent.relative_to(root.parent).parts)
+        deps: set[str] = set()
+        graph[module] = deps
+        for line, target in _imports(ast.parse(text, filename=str(rel)), package, known):
+            where = f"{rel}:{line} imports {target}"
+            if target.startswith(root.name + "."):
+                layer = target.split(".")[1]
+                if owner in LAYERS:
+                    assert layer in LAYERS and LAYERS.index(layer) <= LAYERS.index(owner), (
+                        f"{where}: {owner} cannot depend on {layer}; pass data from the caller"
+                    )
+                elif owner == "__init__.py":
+                    pytest.fail(f"{where}: keep the package root independent of feature code")
+                deps.add(target)
+            elif owner in LAYERS[:4] and module != "hcmut_planner.catalog.sync":
+                assert not any(target == t or target.startswith(t + ".") for t in TRANSPORTS), (
+                    f"{where}: keep transport in mybk/, app/ or catalog/sync.py; pass the result in"
+                )
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError as exc:
+        raise AssertionError("Circular imports: " + " -> ".join(exc.args[1])) from exc
 
 
 def test_backend_six_layer_acyclic_dag():
     """Verify strict 6-layer acyclic DAG, zero facade_override, and clean root entrypoints."""
-    src_root = REPO_ROOT / "src" / "hcmut_planner"
+    _check_backend(SRC)
 
-    # 1. Root package modules strictly limited to __init__.py + thin cli.py & webapp.py entrypoints
-    root_py = {p.name for p in src_root.glob("*.py")}
+    root_py = {p.name for p in SRC.glob("*.py")}
     assert root_py == {"__init__.py", "cli.py", "webapp.py"}, (
         f"Unexpected root shim/legacy modules in src/hcmut_planner/: {sorted(root_py)}"
     )
-    webapp_src = (src_root / "webapp.py").read_text(encoding="utf-8")
+    webapp_src = (SRC / "webapp.py").read_text(encoding="utf-8")
     assert len(webapp_src.splitlines()) <= 30, "webapp.py must stay a thin runnable entrypoint"
     assert 'if __name__ == "__main__":' in webapp_src
 
-    # 2. Zero facade_override usage anywhere in src/hcmut_planner/
-    facade_hits: list[str] = []
-    all_py = sorted(src_root.rglob("*.py"))
-    known_mods: set[str] = set()
-    for p in all_py:
-        rel = p.relative_to(src_root).with_suffix("")
-        parts = rel.parts[:-1] if rel.name == "__init__" else rel.parts
-        known_mods.add(".".join(("hcmut_planner", *parts)))
-        src_text = p.read_text(encoding="utf-8")
-        if "facade_override" in src_text:
-            facade_hits.append(str(p.relative_to(REPO_ROOT)))
-    assert facade_hits == [], f"Retired facade_override references found in: {facade_hits}"
 
-    # 3. Full AST dependency graph (ImportFrom + Import + relative alias targets)
-    graph: dict[str, list[str]] = {}
-    for p in all_py:
-        rel = p.relative_to(src_root).with_suffix("")
-        parts = rel.parts[:-1] if rel.name == "__init__" else rel.parts
-        mod = ".".join(("hcmut_planner", *parts))
-        deps: set[str] = set()
-        tree = ast.parse(p.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.level > 0:
-                base = mod.split(".")
-                if p.name != "__init__.py":
-                    base = base[:-1]
-                if node.level > 1:
-                    base = base[: -(node.level - 1)]
-                target = ".".join([*base, *(node.module.split(".") if node.module else [])])
-                sub_hits = [
-                    f"{target}.{alias.name}"
-                    for alias in node.names
-                    if f"{target}.{alias.name}" in known_mods
-                ]
-                if node.module or len(sub_hits) < len(node.names):
-                    deps.add(target)
-                deps.update(sub_hits)
-            elif (
-                isinstance(node, ast.ImportFrom)
-                and node.module
-                and node.module.startswith("hcmut_planner")
-            ):
-                deps.add(node.module)
-                for alias in node.names:
-                    sub_target = f"{node.module}.{alias.name}"
-                    if sub_target in known_mods:
-                        deps.add(sub_target)
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name == "hcmut_planner" or alias.name.startswith("hcmut_planner."):
-                        deps.add(alias.name)
-        graph[mod] = sorted(deps)
+@pytest.mark.parametrize(
+    ("source", "violation"),
+    [
+        ("from .. import app as ui", "cannot depend on app"),
+        ("from hcmut_planner import webapp", "cannot depend on webapp"),
+        ("import hcmut_planner.planner.solver as solve", "cannot depend on planner"),
+        ("def load():\n    from urllib import request as req", "keep transport"),
+        ("from . import grade as grades", "Circular imports"),
+    ],
+)
+def test_backend_rejects_indirect_shortcuts(tmp_path: Path, source: str, violation: str):
+    root = tmp_path / "hcmut_planner"
+    for layer in ("app", "domain", "planner"):
+        (root / layer).mkdir(parents=True)
+        (root / layer / "__init__.py").touch()
+    (root / "webapp.py").touch()
+    (root / "domain" / "grade.py").write_text("from .schedule import score", encoding="utf-8")
+    schedule = root / "domain" / "schedule.py"
+    schedule.write_text(source, encoding="utf-8")
+    with pytest.raises(AssertionError, match=violation):
+        _check_backend(root)
 
-    visited: set[str] = set()
-    stack: set[str] = set()
-    cycles: list[list[str]] = []
 
-    def dfs(u: str, path: list[str]) -> None:
-        visited.add(u)
-        stack.add(u)
-        for v in graph.get(u, []):
-            if v in stack:
-                cycles.append([*path[path.index(v) :], v])
-            elif v not in visited and v in graph:
-                dfs(v, [*path, v])
-        stack.remove(u)
+def _growing_sources(base: str) -> Iterator[Path]:
+    """Compare the current tree (including untracked files) to the branch point."""
 
-    for m in graph:
-        if m not in visited:
-            dfs(m, [m])
+    def records(*args: str) -> list[str]:
+        output = subprocess.check_output(["git", *args, "--", "src", "tests"], cwd=REPO_ROOT)
+        return output.decode("utf-8").rstrip("\0").split("\0") if output else []
 
-    assert cycles == [], f"Circular imports detected: {cycles}"
+    changes = records(
+        "diff", "--no-renames", "--numstat", "-z", "--merge-base", "--end-of-options", base
+    )
+    for row in changes:
+        added, removed, name = row.split("\t", 2)
+        if added != "-" and int(added) > int(removed):
+            yield REPO_ROOT / name
+    for name in records("ls-files", "--others", "--exclude-standard", "-z"):
+        yield REPO_ROOT / name
 
-    layer_rank = {"domain": 0, "rules": 1, "catalog": 2, "planner": 3, "mybk": 4, "app": 5}
-    violations: list[str] = []
-    entrypoint_leaks: list[str] = []
-    for mod, deps in graph.items():
-        parts = mod.split(".")
-        if len(parts) >= 2 and parts[1] in layer_rank:
-            src_rank = layer_rank[parts[1]]
-            for d in deps:
-                dparts = d.split(".")
-                if len(dparts) >= 2 and dparts[1] in layer_rank:
-                    dst_rank = layer_rank[dparts[1]]
-                    if dst_rank > src_rank:
-                        violations.append(f"{mod} (L{src_rank}) -> {d} (L{dst_rank})")
-                elif len(dparts) >= 2 and dparts[1] in {"cli", "webapp"}:
-                    entrypoint_leaks.append(f"{mod} (L{src_rank}) -> {d}")
-    assert violations == [], f"Upward layer DAG violations: {violations}"
-    assert entrypoint_leaks == [], f"L0-L5 must never import root entrypoints: {entrypoint_leaks}"
+
+def test_feature_source_growth():
+    bundler = _load_bundler_module()
+    generated = {bundler.BUNDLE_PATH, bundler.STYLES_BUNDLE_PATH, bundler.TM_BUNDLE_PATH}
+    problems = []
+    for path in _growing_sources(os.environ.get("BKPLAN_BASE", "HEAD")):
+        if path in generated or path.suffix not in {".py", ".js", ".css"}:
+            continue
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        name = re.sub(r"^(?:\d+_|test_)", "", path.stem)
+        if name in {"utils", "helpers", "common", "misc", "shared"}:
+            problems.append(f"{rel}: name the capability or extend its existing owner")
+        with path.open("rb") as source:
+            lines = sum(1 for _ in source)
+        if lines > 2000:
+            problems.append(
+                f"{rel}: {lines} lines; extract one responsibility instead of growing past 2000"
+            )
+    assert not problems, "\n".join(problems)
+
+
+def test_autonomous_harness_infers_contract_and_budget():
+    harness = _load_harness_module()
+    report = harness.build_report("HEAD")
+    assert report["errors"] == []
+    assert report["feature_contract"]["mode"] == "autonomous"
+    assert "tests/test_web_bundle_sync.py" in report["feature_contract"]["proof"]
+    assert report["budget"]["added_lines"] <= harness.MAX_ADDED_LINES
+
+
+def test_autonomous_harness_rejects_generic_new_source_and_budget_overage():
+    harness = _load_harness_module()
+    generic = harness._validate_rows("HEAD", [(1, 0, "src/hcmut_planner/domain/utils.py")])
+    assert any("name the capability" in error for error in generic["errors"])
+    over_budget = harness._validate_rows(
+        "HEAD",
+        [
+            (1, 0, f"tests/test_feature_{index}.py")
+            for index in range(harness.MAX_CHANGED_PATHS + 1)
+        ],
+    )
+    assert any("source paths changed" in error for error in over_budget["errors"])
 
 
 def test_http_aux_catalog_multi_prefix_and_ui_contract(tmp_path: Path):
@@ -336,8 +425,6 @@ def test_http_aux_catalog_multi_prefix_and_ui_contract(tmp_path: Path):
 
 def test_aux_courses_seed_packaged_and_not_gitignored():
     """Packaged rules/data/aux_courses_seed.json must exist, load cleanly, and never be gitignored."""
-    import subprocess
-
     from hcmut_planner.rules.config import load_aux_courses_seed
 
     seed_path = REPO_ROOT / "src" / "hcmut_planner" / "rules" / "data" / "aux_courses_seed.json"

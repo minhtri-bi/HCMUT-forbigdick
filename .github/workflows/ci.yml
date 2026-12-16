@@ -16,6 +16,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
@@ -28,13 +30,18 @@ jobs:
       - name: Sync locked dependencies
         run: uv sync --locked
 
+      - name: Enforce autonomous feature boundaries
+        env:
+          BKPLAN_BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || 'origin/main' }}
+        run: uv run --locked python scripts/check_harness.py --base "$env:BKPLAN_BASE"
+
       - name: Verify modular web bundle & DOM IDs
         run: uv run --locked python scripts/build_web_bundle.py --check
 
       - name: Lint and format check (Ruff)
         run: |
-          uv run --locked ruff format --check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/refresh_graphify.py
-          uv run --locked ruff check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/refresh_graphify.py
+          uv run --locked ruff format --check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/check_harness.py scripts/refresh_graphify.py
+          uv run --locked ruff check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/check_harness.py scripts/refresh_graphify.py
 
       - name: Type check (ty)
         run: uv run --locked ty check src
@@ -46,6 +53,8 @@ jobs:
           node --check src/hcmut_planner/web/bkplan-dkmh-highlighter.user.js
 
       - name: Run full test suite (pytest)
+        env:
+          BKPLAN_BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || 'origin/main' }}
         run: uv run --locked pytest -q --junitxml="$env:RUNNER_TEMP/bkplan-pytest.xml"
 
       - name: Require browser evidence for the scheduling journey
