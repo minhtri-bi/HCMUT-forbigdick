@@ -11,12 +11,11 @@ Covers:
 5. ``stream_sse()`` unit semantics + live eviction/cleanup parity across all 3 SSE endpoints
    (``/api/monitor/events``, ``/api/radar/events``, ``/api/scan/events``).
 6. Pre-session HTTP route invariants (``/health``, ``/docs``, ``/docs/``, ``/api/updates``).
-7. Strict 6-layer acyclic backend DAG & backwards-compatible re-export contracts.
+7. Backwards-compatible re-export contracts for MyBK and the application.
 """
 
 from __future__ import annotations
 
-import ast
 import http.client
 import io
 import json
@@ -870,8 +869,8 @@ def test_pre_session_route_invariants_cloud_mode(
         server.server_close()
 
 
-def test_wave4_l4_l5_modules_six_layer_acyclic_dag_and_exports():
-    """All new Wave 4.2 L4-L5 modules preserve strict 6-layer acyclic DAG and public exports."""
+def test_wave4_l4_l5_modules_and_exports():
+    """L4 and L5 preserve their public exports."""
     expected_files = [
         "src/hcmut_planner/mybk/dkmh_scraper.py",
         "src/hcmut_planner/mybk/health_prober.py",
@@ -908,42 +907,6 @@ def test_wave4_l4_l5_modules_six_layer_acyclic_dag_and_exports():
     assert app_pkg.stream_sse is stream_sse
     assert app_pkg.AppState is AppState
     assert webapp.create_server is create_server
-
-    # Independent AST DAG verification specifically asserting L4 never imports L5 and 0 cycles
-    src_root = REPO_ROOT / "src" / "hcmut_planner"
-    layer_rank = {"domain": 0, "rules": 1, "catalog": 2, "planner": 3, "mybk": 4, "app": 5}
-    graph: dict[str, set[str]] = {}
-    for p in sorted(src_root.rglob("*.py")):
-        rel_p = p.relative_to(src_root).with_suffix("")
-        parts = rel_p.parts[:-1] if rel_p.name == "__init__" else rel_p.parts
-        mod = ".".join(("hcmut_planner", *parts))
-        deps: set[str] = set()
-        tree = ast.parse(p.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.level > 0:
-                base = mod.split(".")
-                if p.name != "__init__.py":
-                    base = base[:-1]
-                if node.level > 1:
-                    base = base[: -(node.level - 1)]
-                target = ".".join([*base, *(node.module.split(".") if node.module else [])])
-                deps.add(target)
-            elif (
-                isinstance(node, ast.ImportFrom)
-                and node.module
-                and node.module.startswith("hcmut_planner")
-            ):
-                deps.add(node.module)
-        graph[mod] = deps
-
-    for mod, deps in graph.items():
-        mparts = mod.split(".")
-        if len(mparts) >= 2 and mparts[1] in layer_rank:
-            src_r = layer_rank[mparts[1]]
-            for dep in deps:
-                dparts = dep.split(".")
-                if len(dparts) >= 2 and dparts[1] in layer_rank:
-                    assert layer_rank[dparts[1]] <= src_r, f"Upward import: {mod} -> {dep}"
 
 
 def test_personal_refresh_distinguishes_observations_from_merged_sections(

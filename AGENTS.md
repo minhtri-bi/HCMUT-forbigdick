@@ -4,24 +4,46 @@ Operating rules and non-negotiable engineering contracts for AI agents contribut
 
 ## Feature workflow for Codex, LGBT and OMP
 
-Start in the BK Plan worktree that owns the task. This file is the shared entry point; a personal profile, an Antigravity transcript or a globally installed skill is not required.
+Work in the task's BK Plan worktree. Use one vertical slice per behavior, **not** a new folder or a file per layer. The six Python layers stay in place.
 
-1. **Define success.** State the student-visible result, one case that must work and one boundary that must not change. For a tooling change, name the contributor-visible result instead. Keep this in the task; do not create a plan file for a small change.
-2. **Find the owner and consumers.** Use the map below. Follow actual callers before editing. Name the affected UI, export or HTTP response; do not mirror a Python rule in JavaScript just to fix one screen.
-3. **Implement in the source.** Preserve the six-layer import rule and MyBK's read-only boundary. For frontend changes, edit `web/js/`, `web/css/` or `web/tm/` under `src/hcmut_planner/`, then rebuild with `uv run python scripts/build_web_bundle.py`.
-4. **Prove the result.** Exercise the owning rule and an affected consumer. For UI, exercise the interaction in a browser against local demo or synthetic data. Name required automated browser journeys `test_playwright_*`; CI must not count a skipped journey as success. Never use a student account as a CI fixture.
-5. **Hand off.** Record the case exercised, exact check and result. Separate local, CI and live evidence. Apply the changelog and student docs rules below only when their conditions hold. A feature branch is not a production release.
+1. **Locate the change.** In the task, name the student or contributor outcome, existing owner, affected consumer and one invariant to preserve. Follow real callers. No plan file, per-feature registry or new scaffold.
+2. **Choose the smallest edit.** Extend the existing owner for the same decision. If the change has a separate reason to change, extract just that responsibility beside the owner. Name its input, result and first caller before creating a file. Move the callers and delete the old implementation in the same change. No generic helpers, numbered copies or pass-through wrappers.
+3. **Keep effects at the edge.** Pass data into rules and planners. Keep network access, credentials and persistence in adapters. Routes validate and coordinate; UI renders the result. Don't recalculate policy in a route, template or export. Change only layers that have work to do.
+4. **Prove the slice.** Run `uv run pytest -q tests/test_web_bundle_sync.py` and the owner and consumer tests. For UI, exercise a local demo or synthetic browser journey. Name required journeys `test_playwright_*`; CI rejects skips. Never use student accounts as fixtures.
+5. **Hand off.** Report the owner, any new file's responsibility, the preserved boundary, commands and outcomes. Separate local, CI and live evidence. Apply the release rules below only when their conditions hold.
 
 | If the feature changes… | Start here (relative to `src/hcmut_planner/`) | Example proof |
 | --- | --- | --- |
 | Week, group or campus overlap | `domain/schedule.py`; follow into `planner/` and affected displays or exports | Two labs at the same time on disjoint weeks fit; a shared week conflicts. Compare the displayed result with the solver. |
-| Academic policy, quotas or program horizon | `rules/`; use `catalog/` for input parsing, `planner/` for plan selection | Exercise representative programs on both sides of the rule, including missing data. |
+| Academic policy, quotas or costs | `rules/quotas.py`, `rules/term_policy.py` or `rules/tuition.py`; `planner/` consumes decisions | A missing fee is not zero. Check `tests/test_hk3_tuition.py` and the ranking consumer in `tests/test_hk3_ranking.py`. |
 | Public HTTP routes or session allocation | `app/routes_public.py` for handlers; `app/server.py` for dispatch order | Request the public route without a cookie; check its response and that no session was created. |
 | MyBK data or the registration helper | `mybk/` for acquisition; `web/tm/` for the browser helper | Use a synthetic response or local page. Assert the read result and that no registration mutation is sent. |
+| Workspace writes and isolation | `app/workspace_store.py` for mutations; `app/session_runner.py` for scan orchestration | A stale result cannot overwrite a newer workspace. Check `tests/test_workspace_concurrency.py` and `tests/test_account_isolation.py`. |
+| Screen behavior or styling | The relevant `web/js/` and `web/css/` feature sources, not global boot or base styles | Follow the existing interaction through `apiGet` / `apiPost` where applicable. Check empty, success and failure states on desktop and mobile. |
 
 **Skills are scoped aids, not prerequisites.** The project ships `bkplan-engineering-harness` with its HCMUT generalization matrix. Select it by name in the active project's skill catalog for cross-layer or academic work. In OMP, audit the resolved name first; a reference-limited result permits guidance only, not executing unchecked scripts. If unavailable, use this workflow and the repository tests. Do not install a global copy, bypass a hold, or change another project's settings. When available, use `omp-repro-debugging` for an unexplained regression or `omp-browser-journey-qa` for a user interaction; do not load both for every feature.
 
+## 0.5 Research before new work
+
+For every new feature or cross-layer behavior change, run the repository `research` collector before editing:
+
+```powershell
+research --topic "<feature, owner and technical constraints>" --profile developer --days 30
+```
+
+This invokes Agent Reach and the `last30days` collector. Search the existing project skill catalog first; use `npx skills find ...` only to discover candidates. Never install or update a skill, framework or dependency automatically.
+
+Record in the task or hand-off:
+- feature type, current owner, affected consumer and constraints;
+- candidate skills/frameworks with source URL, publication date and project fit;
+- selected candidate or explicit `keep current stack` decision;
+- rejected alternatives and reason;
+- implementation seam plus exact owner and consumer checks.
+
+Treat snippets, rankings and thin/partial research as leads, not proof. If research warns or returns no dated evidence, keep the implementation local and mark external evidence thin. Choose a new framework only when the current stack cannot satisfy the boundary and verification contract, with explicit authorization for the dependency change.
+
 ---
+
 
 ## 1. Mandatory Deploy Changelog Rule (`src/hcmut_planner/web/changelog.json`)
 
@@ -98,6 +120,8 @@ Follow `DESIGN.md` strictly so future changes never re-introduce small-text clut
 - **Static asset cache-busters (`src/hcmut_planner/web/index.html`)**: Keep the `?v=` query token **identical** across `/static/styles.css?v=...`, `/static/sfx.js?v=...`, and `/static/app.js?v=...` (and bump it on web asset changes).
 
 ### Mandatory Verification Gate (Run Before Every Commit / PR)
+The structural check in `tests/test_web_bundle_sync.py` runs inside pytest. By default it compares local edits, including untracked files, with `HEAD`. Set `BKPLAN_BASE=origin/main` in the environment for the complete branch. CI uses the PR base, feature branch point or pre-push main commit. A missing base is a setup error, not a pass.
+
 Run all checks cleanly and leave zero untracked temp artifacts (e.g., `.pytest_tmp`):
 
 ```bash
@@ -119,9 +143,10 @@ uv run pytest -q
 ## 4. 6-Layer Strict DAG & Maintainable Design Contract
 
 - **Strict Acyclic Backend DAG (`src/hcmut_planner/`)**:
-  `domain (L0) → rules (L1) → catalog (L2) → planner (L3) → mybk (L4) → app (L5)` (enforced by `tests/test_web_bundle_sync.py::test_backend_six_layer_acyclic_dag`). Circular imports and upward layer dependencies are forbidden.
-- **Modular Frontend Bundle (`src/hcmut_planner/web/js/*.js` → `web/app.js`)**:
-  Always edit the 18 cohesive modules under `src/hcmut_planner/web/js/` (`00_schedule_primitives.js` .. `17_help_updates_and_boot.js`) and rebuild `src/hcmut_planner/web/app.js` deterministically with `uv run python scripts/build_web_bundle.py` (never edit `app.js` by hand). `--check` enforces byte-for-byte bundle sync, ascending manifest order, DOM ID integrity, and zero TDZ forward-references.
+  `domain (L0)`, `rules (L1)`, `catalog (L2)`, `planner (L3)`, `mybk (L4)`, `app (L5)`. Import only the same layer or lower, never cyclically or via root entrypoints. No network clients in L0–L3 except `catalog/sync.py`. `tests/test_web_bundle_sync.py::test_backend_six_layer_acyclic_dag` checks the graph.
+- **Frontend ownership**: Edit `web/js/`, `web/css/` or `web/tm/`. `scripts/build_web_bundle.py` is the sole ordered manifest. For a justified split, register the source there in filename order, with primitives, tokens and the userscript guard first in their respective lists and app boot last. Rebuild with `uv run python scripts/build_web_bundle.py`; never patch generated outputs. `--check` verifies byte sync, DOM IDs, declaration order and userscript safety.
+- **Browser transport**: Use `apiGet` and `apiPost` for workspace requests. Direct `fetch` calls belong only in the named adapters in `FETCH_OWNERS`. Keep anonymous public polling separate from CSRF, session recovery and student credentials. Test cancellation and failure before adding another transport owner.
+- **Growth limit**: Handwritten Python, JS and CSS in `src/` and `tests/` may not grow past 2,000 lines. Larger existing files can shrink or stay level. Extract a coherent responsibility, not arbitrary line ranges. Add cases to the closest focused test, not `test_app_and_hcmut.py`. The three generated bundles are exempt.
 - **Single Source of Truth (No Band-Aid Patches)**:
   Place every invariant or math primitive in its single owning seam (e.g., week-aware slot math in `domain/schedule.py`, academic/track rules in `rules/`), never duplicate rules across layers, and never hardcode example course codes (e.g., `if code == "CO2039"`) to make a single test or user screenshot pass.
 

@@ -1965,18 +1965,14 @@ def test_h5_quick_refresh_cross_term_does_not_leak_previous_term_d1() -> None:
     assert ws_diff_dot.dot_start == "" and ws_diff_dot.dot_end == ""
 
 
-def test_p1_p2_chunked_encoding_docs_agents_and_hygiene(tmp_path: Path) -> None:
-    """§2 P1/P2 + §3C Low + AGENTS.md: chunked JSON POST, docs/AGENTS/config/requirements/JS hygiene."""
+def test_p1_p2_chunked_encoding_docs_and_hygiene(tmp_path: Path) -> None:
+    """Chunked JSON POST, docs, configuration, requirements and JS hygiene."""
     import socket
 
     from hcmut_planner.app.server import create_server
 
     repo_root = Path(__file__).resolve().parents[1]
 
-    # 1. Static hygiene assertions (AGENTS.md, docs.html, hcmut_requirements.json, config.py, web JS/HTML)
-    agents_txt = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
-    assert "18 cohesive modules" in agents_txt
-    assert "16 cohesive modules" not in agents_txt
 
     docs_txt = (WEB_DIR / "docs.html").read_text(encoding="utf-8")
     assert "lemmecum" not in docs_txt.lower()

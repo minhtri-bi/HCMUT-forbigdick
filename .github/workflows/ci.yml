@@ -16,6 +16,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
@@ -46,6 +48,8 @@ jobs:
           node --check src/hcmut_planner/web/bkplan-dkmh-highlighter.user.js
 
       - name: Run full test suite (pytest)
+        env:
+          BKPLAN_BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || 'origin/main' }}
         run: uv run --locked pytest -q --junitxml="$env:RUNNER_TEMP/bkplan-pytest.xml"
 
       - name: Require browser evidence for the scheduling journey
