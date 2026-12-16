@@ -5,8 +5,8 @@ new dependency changes by default, and prints a reviewable JSON summary. It has
 no network calls, package installation, or interactive prompts.
 
 Usage:
-    uv run python scripts/check_harness.py
-    BKPLAN_BASE=origin/main uv run python scripts/check_harness.py
+    python scripts/check_harness.py
+    python scripts/check_harness.py --base origin/main
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -31,21 +32,54 @@ GENERIC_STEMS = {"common", "helpers", "misc", "shared", "utils"}
 DEPENDENCY_FILES = {
     "pyproject.toml",
     "uv.lock",
+    "uv.toml",
     "package.json",
     "package-lock.json",
     "pnpm-lock.yaml",
     "yarn.lock",
+    "Dockerfile",
+    "requirements.txt",
 }
 MAX_CHANGED_PATHS = 12
 MAX_NEW_SOURCE_FILES = 3
 MAX_ADDED_LINES = 600
 MAX_SOURCE_LINES = 2000
 _LAYER_NAMES = ("domain", "rules", "catalog", "planner", "mybk", "app")
-_DEPENDENCY_LINE = re.compile(r"^\s*(?:dependencies|dev)\s*=", re.MULTILINE)
+# First match wins: prefer a specific decision and its consumer over layer checks.
+_PROOF_BY_OWNER = {
+    "rules/tuition.py": ("hk3_tuition", "hk3_ranking"),
+    "domain/schedule.py": ("week_aware_scheduling", "solver"),
+    "planner/conflicts.py": ("week_aware_scheduling", "solver"),
+    "domain/calendar_math.py": ("wave4_l1_l2_and_legacy_retirement",),
+    "planner/calendar_ics.py": ("wave4_l1_l2_and_legacy_retirement",),
+    "web/js/10_bkalendar.js": ("wave4_l1_l2_and_legacy_retirement", "wave4_frontend_ssot"),
+    "app/routes_public.py": ("campus_news", "webapp_security_hardening"),
+    "rules/": ("academic_contracts", "wave4_planner_l3"),
+    "domain/": ("week_aware_scheduling",),
+    "app/": ("account_isolation", "wave4_backend_l4_l5"),
+    "catalog/": ("catalog", "catalog_safety"),
+    "planner/": ("solver", "wave4_planner_l3"),
+    "mybk/": ("workflow", "scan_error_recovery"),
+    "web/js/": ("wave4_frontend_ssot", "rescue_journey"),
+    "web/css/": ("wave4_css_partials", "theme_ui_contract"),
+    "web/tm/": ("wave4_modular_tampermonkey", "share_modal_tm"),
+}
 
 
 def _run_git(*args: str) -> bytes:
-    return subprocess.check_output(["git", *args], cwd=REPO_ROOT, stderr=subprocess.STDOUT)
+    return subprocess.check_output(["git", *args], cwd=REPO_ROOT, stderr=subprocess.PIPE)
+
+
+def _resolve_base(base: str) -> str:
+    bases = _run_git("merge-base", "--all", "--", "HEAD", base).decode().splitlines()
+    if len(bases) != 1:
+        raise ValueError(f"expected one merge base with {base}")
+    return bases[0]
+
+
+def _line_count(path: Path) -> int:
+    with path.open("rb") as source:
+        return sum(1 for _ in source)
 
 
 def _diff_rows(base: str) -> list[tuple[int, int, str]]:
@@ -54,7 +88,6 @@ def _diff_rows(base: str) -> list[tuple[int, int, str]]:
         "--no-renames",
         "--numstat",
         "-z",
-        "--merge-base",
         "--end-of-options",
         base,
         "--",
@@ -73,55 +106,35 @@ def _diff_rows(base: str) -> list[tuple[int, int, str]]:
     ):
         if name:
             path = REPO_ROOT / name
-            added = (
-                sum(1 for _ in path.open("rb"))
-                if path.is_file() and path.suffix in SOURCE_SUFFIXES
-                else 0
-            )
+            source = path.suffix in SOURCE_SUFFIXES and name not in GENERATED
+            added = _line_count(path) if source and not path.is_symlink() and path.is_file() else 0
             rows.append((added, 0, name))
     return rows
 
 
-def _exists_in_base(base: str, name: str) -> bool:
-    try:
-        subprocess.check_output(
-            ["git", "cat-file", "-e", f"{base}:{name}"],
-            cwd=REPO_ROOT,
-            stderr=subprocess.DEVNULL,
-        )
-    except subprocess.CalledProcessError:
-        return False
-    return True
-
-
-def _dependency_diff(base: str, name: str) -> list[str]:
-    if name not in DEPENDENCY_FILES:
-        return []
-    try:
-        output = _run_git(
-            "diff",
-            "--no-renames",
-            "--unified=0",
-            "--merge-base",
-            "--end-of-options",
-            base,
-            "--",
-            name,
-        ).decode("utf-8")
-    except subprocess.CalledProcessError:
-        return [f"{name}: unable to inspect dependency diff"]
-    added = "\n".join(
-        line[1:]
-        for line in output.splitlines()
-        if line.startswith("+") and not line.startswith("+++")
+def _dependency_settings(text: str) -> tuple[Any, ...]:
+    data = tomllib.loads(text)
+    project = data.get("project", {})
+    tool = data.get("tool", {})
+    return (
+        data.get("build-system"),
+        data.get("dependency-groups"),
+        project.get("requires-python"),
+        project.get("dependencies"),
+        project.get("optional-dependencies"),
+        project.get("dynamic"),
+        tool.get("uv"),
+        tool.get("poetry"),
     )
-    if name == "uv.lock" or name.endswith(("lock.json", "lock.yaml")):
-        return [f"{name}: dependency lock changes require explicit review"]
-    if name == "package.json":
-        return [f"{name}: dependency manifest changes require explicit review"]
-    if name == "pyproject.toml" and _DEPENDENCY_LINE.search(added):
-        return [f"{name}: dependency declarations require explicit review"]
-    return []
+
+
+def _needs_review(base: str, name: str, existing: set[str]) -> bool:
+    path = REPO_ROOT / name
+    if path.name == "pyproject.toml" and name in existing and path.is_file():
+        before = _run_git("show", f"{base}:{name}").decode()
+        after = path.read_text(encoding="utf-8")
+        return _dependency_settings(before) != _dependency_settings(after)
+    return path.name in DEPENDENCY_FILES or path.match("requirements-*.txt")
 
 
 def _owner_for_path(name: str) -> str | None:
@@ -136,23 +149,25 @@ def _owner_for_path(name: str) -> str | None:
         if len(parts) >= 3 and parts[2] in {"cli.py", "webapp.py", "__init__.py"}:
             return parts[2]
         return None
-    if parts and parts[0] == "tests":
-        return "tests/" + (parts[1] if len(parts) > 1 else "")
-    if parts and parts[0] == "scripts":
-        return "scripts/" + (parts[1] if len(parts) > 1 else "")
+    if parts and parts[0] in {"tests", "scripts"}:
+        return name
     return None
 
 
-def _source_paths(rows: list[tuple[int, int, str]]) -> list[str]:
-    return sorted(
-        {
-            name
-            for _, _, name in rows
-            if Path(name).suffix in SOURCE_SUFFIXES
-            and name.startswith(("src/", "tests/", "scripts/"))
-            and name not in GENERATED
-        }
-    )
+def _proof_paths(owners: list[str]) -> list[str]:
+    proof = {"tests/test_web_bundle_sync.py"}
+    for owner in owners:
+        if (
+            owner.startswith("tests/")
+            and Path(owner).match("test_*.py")
+            and (REPO_ROOT / owner).is_file()
+        ):
+            proof.add(owner)
+        for prefix, checks in _PROOF_BY_OWNER.items():
+            if owner.startswith(prefix):
+                proof.update(f"tests/test_{check}.py" for check in checks)
+                break
+    return sorted(proof)
 
 
 def _validate_rows(base: str, rows: list[tuple[int, int, str]]) -> dict[str, Any]:
@@ -163,10 +178,16 @@ def _validate_rows(base: str, rows: list[tuple[int, int, str]]) -> dict[str, Any
         old_added, old_removed = unique_rows.get(name, (0, 0))
         unique_rows[name] = (old_added + added, old_removed + removed)
 
-    tracked = [name for name in unique_rows if name not in {""}]
-    owned = [name for name in tracked if name.startswith(("src/", "tests/", "scripts/"))]
+    tracked = sorted(unique_rows)
+    owned = [
+        name
+        for name in tracked
+        if name.startswith(("src/", "tests/", "scripts/")) and name not in GENERATED
+    ]
+    existing = set(_run_git("ls-tree", "-rz", "--name-only", base).decode().split("\0"))
     added_lines = sum(unique_rows[name][0] for name in owned)
-    new_source = [name for name in _source_paths(rows) if not _exists_in_base(base, name)]
+    sources = [name for name in owned if Path(name).suffix in SOURCE_SUFFIXES]
+    new_source = [name for name in sources if name not in existing]
 
     if len(owned) > MAX_CHANGED_PATHS:
         errors.append(f"{len(owned)} source paths changed; limit is {MAX_CHANGED_PATHS}")
@@ -179,28 +200,31 @@ def _validate_rows(base: str, rows: list[tuple[int, int, str]]) -> dict[str, Any
         owner = _owner_for_path(name)
         if owner is None:
             errors.append(f"{name}: no known owner; use an existing layer or web source directory")
-        if Path(name).stem.removeprefix("test_") in GENERIC_STEMS:
-            errors.append(f"{name}: name the capability or extend its existing owner")
 
-    for name, (added, removed) in unique_rows.items():
-        if added <= removed or Path(name).suffix not in SOURCE_SUFFIXES or name in GENERATED:
-            continue
+    for name in sources:
+        added, removed = unique_rows[name]
         path = REPO_ROOT / name
-        if not path.is_file() or not name.startswith(("src/", "tests/", "scripts/")):
+        if added <= removed and name in existing:
             continue
-        line_count = sum(1 for _ in path.open("rb"))
+        if re.sub(r"^(?:\d+_|test_)+", "", path.stem.lower()) in GENERIC_STEMS:
+            errors.append(f"{name}: name the capability or extend its existing owner")
+        if path.is_symlink() or not path.is_file():
+            continue
+        line_count = _line_count(path)
         if line_count > MAX_SOURCE_LINES:
             errors.append(
                 f"{name}: {line_count} lines; extract before growing past {MAX_SOURCE_LINES}"
             )
 
     for name in tracked:
-        errors.extend(_dependency_diff(base, name))
-
-    for name in tracked:
-        if not name.startswith("src/hcmut_planner/web/") or name in GENERATED:
-            continue
         path = REPO_ROOT / name
+        if path.is_symlink():
+            errors.append(f"{name}: review symlinks outside the autonomous workflow")
+            continue
+        if _needs_review(base, name, existing):
+            errors.append(f"{name}: dependency or runtime manifest changes require explicit review")
+        if name in GENERATED or not name.startswith("src/hcmut_planner/web/") or not path.is_file():
+            continue
         if path.suffix == ".js":
             text = path.read_text(encoding="utf-8")
             if re.search(r"(?m)^\s*(?:import|export)\b|\bimport\s*\(", text):
@@ -210,13 +234,16 @@ def _validate_rows(base: str, rows: list[tuple[int, int, str]]) -> dict[str, Any
             if re.search(r"(?m)^\s*@import\b", text):
                 errors.append(f"{name}: CSS partials cannot import across ownership boundaries")
 
+    owners = sorted({owner for name in owned if (owner := _owner_for_path(name)) is not None})
+    proof = _proof_paths(owners)
+    for check in proof:
+        if not (REPO_ROOT / check).is_file():
+            errors.append(f"{check}: missing owner or consumer test")
     contract = {
         "mode": "autonomous",
-        "owner": sorted(
-            {owner for name in tracked if (owner := _owner_for_path(name)) is not None}
-        ),
+        "owner": owners,
         "changed_paths": tracked,
-        "proof": ["tests/test_web_bundle_sync.py"],
+        "proof": proof,
         "decision": "extend_existing_owner_or_stop",
     }
     if not tracked:
@@ -235,7 +262,8 @@ def _validate_rows(base: str, rows: list[tuple[int, int, str]]) -> dict[str, Any
 
 
 def build_report(base: str) -> dict[str, Any]:
-    return _validate_rows(base, _diff_rows(base))
+    branch_point = _resolve_base(base)
+    return _validate_rows(branch_point, _diff_rows(branch_point))
 
 
 def main(argv: list[str] | None = None) -> int:

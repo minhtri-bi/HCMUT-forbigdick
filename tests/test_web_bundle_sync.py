@@ -224,65 +224,69 @@ def test_backend_rejects_indirect_shortcuts(tmp_path: Path, source: str, violati
         _check_backend(root)
 
 
-def _growing_sources(base: str) -> Iterator[Path]:
-    """Compare the current tree (including untracked files) to the branch point."""
-
-    def records(*args: str) -> list[str]:
-        output = subprocess.check_output(["git", *args, "--", "src", "tests"], cwd=REPO_ROOT)
-        return output.decode("utf-8").rstrip("\0").split("\0") if output else []
-
-    changes = records(
-        "diff", "--no-renames", "--numstat", "-z", "--merge-base", "--end-of-options", base
-    )
-    for row in changes:
-        added, removed, name = row.split("\t", 2)
-        if added != "-" and int(added) > int(removed):
-            yield REPO_ROOT / name
-    for name in records("ls-files", "--others", "--exclude-standard", "-z"):
-        yield REPO_ROOT / name
-
-
 def test_feature_source_growth():
-    bundler = _load_bundler_module()
-    generated = {bundler.BUNDLE_PATH, bundler.STYLES_BUNDLE_PATH, bundler.TM_BUNDLE_PATH}
-    problems = []
-    for path in _growing_sources(os.environ.get("BKPLAN_BASE", "HEAD")):
-        if path in generated or path.suffix not in {".py", ".js", ".css"}:
-            continue
-        rel = path.relative_to(REPO_ROOT).as_posix()
-        name = re.sub(r"^(?:\d+_|test_)", "", path.stem)
-        if name in {"utils", "helpers", "common", "misc", "shared"}:
-            problems.append(f"{rel}: name the capability or extend its existing owner")
-        with path.open("rb") as source:
-            lines = sum(1 for _ in source)
-        if lines > 2000:
-            problems.append(
-                f"{rel}: {lines} lines; extract one responsibility instead of growing past 2000"
-            )
-    assert not problems, "\n".join(problems)
+    report = _load_harness_module().build_report(os.environ.get("BKPLAN_BASE", "HEAD"))
+    assert not report["errors"], "\n".join(report["errors"])
 
 
-def test_autonomous_harness_infers_contract_and_budget():
+def test_harness_selects_consumer_proof_and_excludes_generated_bundles():
     harness = _load_harness_module()
-    report = harness.build_report("HEAD")
-    assert report["errors"] == []
-    assert report["feature_contract"]["mode"] == "autonomous"
-    assert "tests/test_web_bundle_sync.py" in report["feature_contract"]["proof"]
-    assert report["budget"]["added_lines"] <= harness.MAX_ADDED_LINES
-
-
-def test_autonomous_harness_rejects_generic_new_source_and_budget_overage():
-    harness = _load_harness_module()
-    generic = harness._validate_rows("HEAD", [(1, 0, "src/hcmut_planner/domain/utils.py")])
-    assert any("name the capability" in error for error in generic["errors"])
-    over_budget = harness._validate_rows(
-        "HEAD",
-        [
-            (1, 0, f"tests/test_feature_{index}.py")
-            for index in range(harness.MAX_CHANGED_PATHS + 1)
-        ],
+    changes = [(1, 1, "src/hcmut_planner/rules/tuition.py")]
+    changes.extend((1000, 0, name) for name in harness.GENERATED)
+    report = harness._validate_rows("HEAD", changes)
+    assert not report["errors"]
+    assert report["budget"]["added_lines"] == report["budget"]["changed_paths"] == 1
+    assert {"tests/test_hk3_tuition.py", "tests/test_hk3_ranking.py"} <= set(
+        report["feature_contract"]["proof"]
     )
-    assert any("source paths changed" in error for error in over_budget["errors"])
+    over = [(1, 0, f"tests/test_feature_{i}.py") for i in range(harness.MAX_CHANGED_PATHS + 1)]
+    errors = harness._validate_rows("HEAD", over)["errors"]
+    assert any("source paths changed" in error for error in errors)
+
+
+def test_harness_uses_branch_point_for_committed_and_local_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    harness = _load_harness_module()
+    monkeypatch.setattr(harness, "REPO_ROOT", tmp_path)
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        monkeypatch.delenv(key, raising=False)
+
+    def git(*args: str) -> str:
+        command = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+        return subprocess.check_output([*command, *args], cwd=tmp_path).decode().strip()
+
+    git("init", "-q", "-b", "main")
+    manifest = tmp_path / "pyproject.toml"
+    original = '[project]\ndependencies = [\n  "first",\n]\n'
+    manifest.write_text(original, encoding="utf-8")
+    removed = tmp_path / "src/hcmut_planner/web/js/01_page.js"
+    removed.parent.mkdir(parents=True)
+    removed.write_text("render();\n", encoding="utf-8")
+    git("update-index", "--add", "pyproject.toml", "src/hcmut_planner/web/js/01_page.js")
+    root = git("commit-tree", git("write-tree"), "-m", "base")
+    name = "src/hcmut_planner/web/js/02_utils.js"
+    (tmp_path / name).write_text("render();\n", encoding="utf-8")
+    git("update-index", "--add", name)
+    tree = git("write-tree")
+    for ref in ("HEAD", "refs/heads/upstream"):
+        git("update-ref", ref, git("commit-tree", tree, "-p", root, "-m", ref))
+    removed.unlink()
+    (tmp_path / "yarn.lock").touch()
+    manifest.write_text(original.replace("first", "second"), encoding="utf-8")
+    report = harness.build_report("upstream")
+    assert report["base"] == root
+    assert report["budget"]["new_source_files"] == 1
+    assert any(name in e and "name the capability" in e for e in report["errors"])
+    assert any("missing owner or consumer test" in e for e in report["errors"])
+    for path in ("pyproject.toml", "yarn.lock"):
+        assert any(path in e and "explicit review" in e for e in report["errors"])
+    manifest.write_text(original + "[tool.ruff]\nline-length = 100\n", encoding="utf-8")
+    large = removed.with_name("03_calendar.js")
+    large.write_text("render();\n" * (harness.MAX_SOURCE_LINES + 1), encoding="utf-8")
+    errors = harness.build_report("upstream")["errors"]
+    assert not any("pyproject.toml" in e for e in errors)
+    assert any(large.name in e and "extract before growing" in e for e in errors)
 
 
 def test_http_aux_catalog_multi_prefix_and_ui_contract(tmp_path: Path):

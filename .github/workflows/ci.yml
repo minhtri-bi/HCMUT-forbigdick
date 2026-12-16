@@ -27,13 +27,13 @@ jobs:
       - name: Set up Python 3.12
         run: uv python install 3.12
 
-      - name: Sync locked dependencies
-        run: uv sync --locked
-
       - name: Enforce autonomous feature boundaries
         env:
           BKPLAN_BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || 'origin/main' }}
-        run: uv run --locked python scripts/check_harness.py --base "$env:BKPLAN_BASE"
+        run: uv run --no-project --offline --python 3.12 python scripts/check_harness.py
+
+      - name: Sync locked dependencies
+        run: uv sync --locked
 
       - name: Verify modular web bundle & DOM IDs
         run: uv run --locked python scripts/build_web_bundle.py --check

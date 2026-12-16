@@ -70,20 +70,16 @@ If Excel opens the Text Import Wizard, select **Delimited**, **65001: Unicode (U
 
 Open the task's BK Plan worktree, not its parent directory. Start `lgbt` or `omp` there, or open the same folder in Codex. Follow the [feature workflow and ownership map](AGENTS.md#feature-workflow-for-codex-lgbt-and-omp). The project skill is already versioned with the code; do not copy it into a user profile.
 
-Start with the existing owner, not a new feature skeleton. Run `uv run pytest -q tests/test_web_bundle_sync.py` for the architecture check, then exercise the changed behavior. To include committed branch changes, set `BKPLAN_BASE` to the target ref (PowerShell: `$env:BKPLAN_BASE = 'origin/main'`). Without it, the growth check compares working changes to `HEAD`. See the [source boundaries](AGENTS.md#4-6-layer-strict-dag--maintainable-design-contract) before splitting a large module.
-Before starting new work, run `research --topic "<feature, owner and constraints>" --profile developer --days 30`; this invokes Agent Reach and `last30days`. Treat results as dated leads, not proof, and keep the current stack unless a framework clearly improves boundaries and receives explicit dependency authorization.
-Agent runs are autonomous by default: it researches, infers the owner/consumer contract, applies only bounded edits, repairs deterministic failures twice, and returns the final diff plus evidence. It does not ask for edit-by-edit approval.
+Before a new feature, the agent runs `research --topic "<feature, owner and constraints>" --profile developer --days 30` to find skills and framework options with Agent Reach and `last30days`. Treat results as dated leads. Keep the current stack unless a change has a clear benefit and explicit authorization.
 
-Run the executable preflight before a feature:
+Start with the existing owner and its callers. Follow the [source boundaries](AGENTS.md#4-6-layer-strict-dag--maintainable-design-contract) before splitting a module. The agent handles routine edits and up to two repair attempts for known failures, then returns the diff and check results for review.
 
-```powershell
-uv run python scripts/check_harness.py --base "$env:BKPLAN_BASE"
-```
+Run the offline gate with Python 3.12 before syncing dependencies. Set `$env:BKPLAN_BASE = 'origin/main'` in PowerShell to include branch commits since the common ancestor. The default `HEAD` checks local changes, including untracked files. Generated bundles stay visible in the report but do not use the source budget. The `proof` list suggests tests to run, not tests that passed. Run those tests and exercise any additional affected callers.
 
 ## Verification
 
 ```powershell
-uv run python scripts/check_harness.py --base "$env:BKPLAN_BASE"
+python scripts/check_harness.py
 uv run python scripts/build_web_bundle.py --check
 uv run ruff format --check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/check_harness.py scripts/refresh_graphify.py
 uv run ruff check src tests scripts/add_changelog.py scripts/build_web_bundle.py scripts/check_harness.py scripts/refresh_graphify.py
