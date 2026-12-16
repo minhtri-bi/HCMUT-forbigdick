@@ -1973,7 +1973,6 @@ def test_p1_p2_chunked_encoding_docs_and_hygiene(tmp_path: Path) -> None:
 
     repo_root = Path(__file__).resolve().parents[1]
 
-
     docs_txt = (WEB_DIR / "docs.html").read_text(encoding="utf-8")
     assert "lemmecum" not in docs_txt.lower()
     assert "HK3" in docs_txt and "14 TC" in docs_txt
