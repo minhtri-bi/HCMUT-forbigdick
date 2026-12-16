@@ -144,7 +144,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261215exams">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261216gazette">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -410,6 +410,14 @@
             </div>
           </div>
         </div>
+
+        <button type="button" class="topbar-docs-link campus-trigger" id="btnCampusNews" aria-label="BK Hôm nay" aria-haspopup="dialog" aria-controls="campusModal" title="BK Hôm nay · Thông báo của trường">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+            <path d="M5 20a2 2 0 0 1-2-2V7h4m-2 13a2 2 0 0 0 2-2V4h14v14a2 2 0 0 1-2 2H5Z"></path>
+            <path d="M11 8h6m-6 4h6m-6 4h3"></path>
+          </svg>
+          <span>BK Hôm nay</span>
+        </button>
 
         <!-- Standalone Student Docs Link & 24h Updates Popover -->
         <a class="topbar-docs-link" id="btnOpenDocs" href="/docs" target="_blank" rel="noopener noreferrer" title="Hướng dẫn sử dụng &amp; quy chế Bách Khoa">
@@ -3181,6 +3189,66 @@
       </div>
     </div>
 
+    <div class="modal-backdrop" id="campusModal" hidden role="dialog" aria-modal="true" aria-labelledby="campusTitle">
+      <div class="modal-card campus-reader">
+        <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+          <symbol id="campusSkyline" viewBox="0 0 360 160">
+            <circle cx="240" cy="79" r="67" fill="currentColor" opacity=".14"/>
+            <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+              <path opacity=".36" d="M32 83h56m-30-7h64m-26-9h48M255 32h47m-26 7h63M42 148h310M70 153h94m108 0h48"/>
+              <path d="M105 37q6-2 11 4 3-7 10-8m10-11q5 0 7 4 2-6 8-6M74 57q5-1 8 3 3-5 8-5"/>
+              <g fill="var(--card-bg)">
+                <path d="M84 139V94l86-26v71zM163 139V48l33-14 125 48v57z"/>
+                <path stroke-width="2" d="M153 48l43-18 138 52-3 5-135-50-40 16z"/>
+              </g>
+              <path fill="currentColor" opacity=".15" d="M163 50l33-13v101h-33zm33-13 125 46v7L196 51zm0 28 125 34v6L196 78zm0 27 125 22v6l-125-16z"/>
+              <path d="M196 37v102m0-76 125 35M196 90l125 23m-125 2 125 12M163 72l33-9m-33 33 33-6m-33 27 33-2M84 96l79-24m-79 37 79-13m-79 26 79-5"/>
+              <path stroke-width="3" d="M204 42v96m14-91v91m14-85v85m13-81v81m12-77v77m12-72v72m11-68v68m10-64v64m10-61v61m10-57v57"/>
+              <path opacity=".65" d="M93 93v45m10-48v48m12-51v51m13-56v56m15-61v61m10-63v63m20-89v89m11-93v93"/>
+              <path stroke-width="2" d="M77 139h254m-263 5h275M196 30V7"/>
+              <path fill="currentColor" d="M196 7c9-5 14 6 24 1v12c-10 5-15-6-24-1z"/>
+              <path fill="var(--card-bg)" d="M55 126c-17-7-8-23 0-24-3-14 17-21 22-5 11 1 9 12 8 13 11 11-7 22-18 15zm260-3c-19-6-10-23 0-24-4-17 17-26 24-9 11-2 18 12 12 18 13 13-3 24-20 18z"/>
+              <path d="M65 111v32m-7-26 7 6 9-13m254-6v40m-11-31 11 9 12-15"/>
+            </g>
+          </symbol>
+        </svg>
+        <div class="modal-head">
+          <svg class="campus-mark" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 20a2 2 0 0 1-2-2V7h4m-2 13a2 2 0 0 0 2-2V4h14v14a2 2 0 0 1-2 2H5Z"/>
+            <path d="M11 8h6m-6 4h6m-6 4h3"/>
+          </svg>
+          <div>
+            <h2 id="campusTitle">BK Hôm nay</h2>
+            <span class="muted" id="campusStatus" role="status"></span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="campusLatest" hidden>Có tin mới</button>
+          <button type="button" class="icon-btn" id="btnCloseCampus" aria-label="Đóng BK Hôm nay">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"></path></svg>
+          </button>
+        </div>
+        <div class="campus-empty" id="campusEmpty">
+          <span id="campusMessage" role="status">Đang tải thông báo…</span>
+          <a href="https://hcmut.edu.vn/danh-sach-thong-bao" target="_blank" rel="noopener noreferrer">Xem trên trang trường ↗</a>
+        </div>
+        <nav id="campusIndex" aria-label="Danh sách thông báo" hidden></nav>
+        <section id="campusFeed" tabindex="0" aria-label="Thông báo của trường, mới nhất trước" hidden></section>
+        <div class="modal-foot" id="campusActions" hidden>
+          <div class="campus-track" aria-hidden="true"><span id="campusProgress"></span></div>
+          <a class="btn btn-primary" id="campusSource" target="_blank" rel="noopener noreferrer">
+            Đọc bài gốc
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg>
+          </a>
+          <span class="num" id="campusCount" role="status"></span>
+          <button type="button" class="btn btn-secondary" id="campusPrev" aria-label="Tin trước" title="Tin trước">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 14 6-6 6 6"></path></svg>
+          </button>
+          <button type="button" class="btn btn-secondary" id="campusNext" aria-label="Tin tiếp theo" title="Tin tiếp theo">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 10 6 6 6-6"></path></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- MyBK Login & Source Modal -->
     <div class="modal-backdrop" id="loginModal" hidden role="dialog" aria-modal="true" aria-labelledby="loginModalTitle">
       <div class="modal-card">
@@ -4120,8 +4188,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261215exams"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261215exams"></script>
+  <script src="/static/sfx.js?v=20261216gazette"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261216gazette"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {

@@ -49,6 +49,41 @@
     return data;
   }
 
+  // The public feed must not send MyBK cookies or trigger workspace recovery.
+  // One visible reading session owns one request chain and one cancellation handle.
+  function pollCampusNews(onSnapshot, onError) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const refreshMs = 60_000;
+    const startupMs = 2_000;
+    let timer;
+
+    async function poll() {
+      let snapshot;
+      try {
+        const response = await fetch("/api/campus-news", { credentials: "omit", signal });
+        if (!response.ok) throw new Error(`Campus news: HTTP ${response.status}`);
+        snapshot = await response.json();
+        if (!Array.isArray(snapshot?.items)) throw new Error("Invalid campus news response");
+      } catch (error) {
+        if (signal.aborted) return;
+        onError(error);
+        timer = setTimeout(poll, refreshMs);
+        return;
+      }
+      if (signal.aborted) return;
+      onSnapshot(snapshot);
+      const warmingUp = !snapshot.checked_at && !snapshot.partial;
+      timer = setTimeout(poll, warmingUp ? startupMs : refreshMs);
+    }
+
+    poll();
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }
+
   async function apiGet(url) {
     let res;
     try {

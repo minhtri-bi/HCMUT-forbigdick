@@ -3763,6 +3763,41 @@
     return data;
   }
 
+  // The public feed must not send MyBK cookies or trigger workspace recovery.
+  // One visible reading session owns one request chain and one cancellation handle.
+  function pollCampusNews(onSnapshot, onError) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const refreshMs = 60_000;
+    const startupMs = 2_000;
+    let timer;
+
+    async function poll() {
+      let snapshot;
+      try {
+        const response = await fetch("/api/campus-news", { credentials: "omit", signal });
+        if (!response.ok) throw new Error(`Campus news: HTTP ${response.status}`);
+        snapshot = await response.json();
+        if (!Array.isArray(snapshot?.items)) throw new Error("Invalid campus news response");
+      } catch (error) {
+        if (signal.aborted) return;
+        onError(error);
+        timer = setTimeout(poll, refreshMs);
+        return;
+      }
+      if (signal.aborted) return;
+      onSnapshot(snapshot);
+      const warmingUp = !snapshot.checked_at && !snapshot.partial;
+      timer = setTimeout(poll, warmingUp ? startupMs : refreshMs);
+    }
+
+    poll();
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }
+
   async function apiGet(url) {
     let res;
     try {
@@ -28390,6 +28425,173 @@
     $("btnUpdatesPopover")?.focus();
   });
 
+  /* ---- BK Hôm nay: the reader owns article identity, layout and movement. ---- */
+  function createCampusReader(modal) {
+    const feed = $("campusFeed");
+    const list = $("campusIndex");
+    const progress = $("campusProgress");
+    const latest = $("campusLatest");
+    const prev = $("campusPrev");
+    const next = $("campusNext");
+    const status = $("campusStatus");
+    const date = new Intl.DateTimeFormat("vi-VN", {
+      day: "2-digit", month: "2-digit", year: "numeric", timeZone: "Asia/Ho_Chi_Minh",
+    });
+    const clock = new Intl.DateTimeFormat("vi-VN", {
+      hour: "2-digit", minute: "2-digit", timeZone: "Asia/Ho_Chi_Minh",
+    });
+    let items = [];
+    let index = -1;
+    let checkedAt;
+
+    function indexMarkup(item, i) {
+      return `<button type="button" data-story="${i}" tabindex="-1">
+        <span>${date.format(item.published_at)} · ${escapeHtml(item.unit)}</span>
+        <strong>${escapeHtml(item.title)}</strong>
+      </button>`;
+    }
+
+    function cardMarkup(item) {
+      const [day, month, year] = date.format(item.published_at).split("/");
+      return `<article>
+        <div class="campus-cover">
+          <time datetime="${year}-${month}-${day}"><b>${day}</b><span>Tháng ${month}<br>${year}</span></time>
+          <svg viewBox="0 0 360 160" aria-hidden="true"><use href="#campusSkyline"/></svg>
+        </div>
+        <div class="campus-byline">${escapeHtml(item.unit)}</div>
+        <h3>${escapeHtml(item.title)}</h3>
+        <p>${escapeHtml(item.summary || "Mở bài gốc để xem nội dung thông báo.")}</p>
+      </article>`;
+    }
+
+    function select(i) {
+      if (i === index || !items[i]) return;
+      const previous = list.children[index];
+      if (previous) {
+        previous.removeAttribute("aria-current");
+        previous.tabIndex = -1;
+      }
+      const active = list.children[i];
+      active.setAttribute("aria-current", "true");
+      active.tabIndex = 0;
+      if (list.contains(document.activeElement)) active.focus({ preventScroll: true });
+      if (list.clientHeight) active.scrollIntoView({ block: "nearest", behavior: "instant" });
+      progress.style.transform = `scaleX(${(i + 1) / items.length})`;
+      index = i;
+      if ((i === 0 && document.activeElement === prev) ||
+          (i === items.length - 1 && document.activeElement === next)) {
+        feed.focus({ preventScroll: true });
+      }
+      prev.disabled = i === 0;
+      next.disabled = i === items.length - 1;
+      $("campusCount").textContent = `${i + 1} / ${items.length}`;
+      $("campusSource").href = items[i].url;
+      if (i === 0) latest.hidden = true;
+    }
+
+    function go(i) {
+      const card = feed.children[i];
+      if (!card) return;
+      const smooth = Math.abs(i - index) === 1 && !prefersReducedMotion();
+      feed.scrollTo({ top: card.offsetTop, behavior: smooth ? "smooth" : "instant" });
+    }
+
+    function render({ checked_at: stamp, partial, items: rows }) {
+      const updated = stamp ? `${clock.format(stamp)} · ${date.format(stamp)}` : "";
+      status.textContent = partial ? `Một số nguồn chưa cập nhật${updated ? " · " + updated : ""}`
+        : updated ? `Cập nhật ${updated}` : "";
+      if (!rows.length) {
+        $("campusMessage").textContent = partial ? "Chưa tải được tin từ trường."
+          : stamp ? "Chưa có thông báo công khai." : "Đang tải thông báo…";
+      }
+      // A withdrawal can shorten the feed between two server refreshes.
+      if (stamp === checkedAt && rows.length === items.length) return;
+      checkedAt = stamp;
+      replaceArticles(rows);
+    }
+
+    function replaceArticles(rows) {
+      if (!rows.length) latest.hidden = true;
+      else if (items.length && !items.some(n => n.id === rows[0].id)) latest.hidden = false;
+      const reading = items[index];
+      const offset = reading ? feed.scrollTop - feed.children[index].offsetTop : 0;
+      items = rows;
+      feed.hidden = list.hidden = $("campusActions").hidden = !items.length;
+      $("campusEmpty").hidden = Boolean(items.length);
+      const hadListFocus = list.contains(document.activeElement);
+      list.innerHTML = items.map(indexMarkup).join("");
+      feed.innerHTML = items.map(cardMarkup).join("");
+      index = -1;
+      if (!items.length) return;
+      const keep = reading ? items.findIndex(item => item.id === reading.id) : -1;
+      select(Math.max(0, keep));
+      if (hadListFocus) list.children[index].focus({ preventScroll: true });
+      feed.scrollTop = keep < 0 ? 0 : feed.children[keep].offsetTop + offset;
+    }
+
+    function showConnectionError() {
+      status.textContent = "Chưa cập nhật được tin";
+      $("campusMessage").textContent = "Không kết nối được với BK Plan.";
+    }
+
+    list.addEventListener("click", e => {
+      const button = e.target.closest("button[data-story]");
+      if (button) go(Number(button.dataset.story));
+    });
+    // Only the sheet header dismisses; a downward swipe in the feed means previous.
+    feed.addEventListener("pointerdown", e => e.stopPropagation());
+    feed.addEventListener("scroll", () => {
+      if (index < 0 || !feed.clientHeight) return;
+      const middle = feed.scrollTop + feed.clientHeight / 2;
+      let i = index;
+      while (i > 0 && feed.children[i].offsetTop > middle) i--;
+      while (i + 1 < items.length && feed.children[i + 1].offsetTop <= middle) i++;
+      select(i);
+    }, { passive: true });
+    prev.addEventListener("click", () => go(index - 1));
+    next.addEventListener("click", () => go(index + 1));
+    latest.addEventListener("click", () => {
+      feed.focus();
+      go(0);
+    });
+    modal.addEventListener("keydown", e => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        go(index + (e.key === "ArrowDown" ? 1 : -1));
+      }
+    });
+    return { render, showConnectionError };
+  }
+
+  function initCampusNews() {
+    const modal = $("campusModal");
+    const trigger = $("btnCampusNews");
+    const reader = createCampusReader(modal);
+    let stopPolling;
+
+    function syncVisibility() {
+      if (modal.hidden || document.hidden) {
+        stopPolling?.();
+        stopPolling = null;
+      } else if (!stopPolling) {
+        stopPolling = pollCampusNews(reader.render, reader.showConnectionError);
+      }
+    }
+
+    trigger.addEventListener("click", () => {
+      reader.render({ checked_at: 0, partial: false, items: [] });
+      openModal(modal, trigger, $("btnCloseCampus"));
+    });
+    $("btnCloseCampus").addEventListener("click", () => closeModal(modal));
+    modal.addEventListener("click", e => {
+      if (e.target === modal) closeModal(modal);
+    });
+    // Escape, swipe dismissal and opening a different modal all toggle hidden.
+    new MutationObserver(syncVisibility).observe(modal, { attributeFilter: ["hidden"] });
+    document.addEventListener("visibilitychange", syncVisibility);
+  }
+
   /* ========================================================================
      Group B UX Managers:
      1) Roadmap TCTL Tick <-> Pill Bidirectional Hover/Focus Linking
@@ -29291,6 +29493,7 @@
   initRoadmapTctlGateLinking();
   initFastTooltipManager();
   initMobileSwipeDismiss();
+  initCampusNews();
   syncSfxToggleUi();
 
   // Load persisted custom blocks before initial state hydration

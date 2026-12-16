@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 from ..mybk.monitor import MybkHealthMonitor
 from ..mybk.seat_radar import EphemeralObserverPoller, SeatFeedHub
+from .campus_news import CampusNews
 from .queues import SseConnectionLimiter
 from .state import AppState, SessionManager
 
@@ -25,6 +26,7 @@ class ServerContext:
     sse_per_session_limit: int
     trust_proxy_headers: bool
     catalog_fetch_cooldown: float
+    campus_news: CampusNews
     monitor_sse_lock: threading.Lock = field(default_factory=threading.Lock)
     monitor_sse_cancels: dict[str, set[threading.Event]] = field(default_factory=dict)
     admin_rate_lock: threading.Lock = field(default_factory=threading.Lock)
