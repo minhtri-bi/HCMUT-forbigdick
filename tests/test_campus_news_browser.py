@@ -58,6 +58,7 @@ def test_playwright_campus_news_live_insertion_and_mobile_swipe(local_app):
     page.route("**/api/campus-news", serve_news)
     try:
         page.goto(url)
+        page.locator("#topbarMoreMenu > summary").click()
         trigger = page.get_by_role("button", name="BK Hôm nay", exact=True)
         assert not requests
         trigger.click()
@@ -99,9 +100,11 @@ def test_playwright_campus_news_live_insertion_and_mobile_swipe(local_app):
         expect(source).to_have_attribute("href", rows[1]["url"])
         expect(titles.get_by_role("button", name=re.compile("Đợt đăng ký"))).to_be_focused()
         page.keyboard.press("Escape")
-        expect(trigger).to_be_focused()
+        expect(page.locator("#topbarMoreMenu")).not_to_have_attribute("open", "")
+        expect(page.locator("#topbarMoreMenu > summary")).to_be_visible()
 
         page.set_viewport_size({"width": 390, "height": 844})
+        page.locator("#topbarMoreMenu > summary").click()
         trigger.tap()
         expect(page.locator("#campusCount")).to_have_text("1 / 3")
         expect(titles).to_be_hidden()
@@ -129,6 +132,7 @@ def test_playwright_campus_news_live_insertion_and_mobile_swipe(local_app):
         page.clock.fast_forward(61_000)
         assert not requests
         payload.update(items=[], partial=True, checked_at=0)
+        page.locator("#topbarMoreMenu > summary").tap()
         trigger.tap()
         expect(page.locator("#campusMessage")).to_have_text("Chưa tải được tin từ trường.")
         expect(source).to_be_hidden()

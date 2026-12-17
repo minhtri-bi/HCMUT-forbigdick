@@ -1406,6 +1406,8 @@ def test_playwright_audit_remediation_web_and_userscript_e2e(tmp_path: Path) -> 
             page.wait_for_timeout(150)
             page.click("#btnModePlanner")
             page.wait_for_timeout(200)
+            if not page.locator("#stageToolsMenu").get_attribute("open"):
+                page.click("#stageToolsMenu > summary")
             page.click("#btnExportMenu")
             page.wait_for_timeout(150)
             page.click("#btnOpenExportPng")
@@ -1437,6 +1439,8 @@ def test_playwright_audit_remediation_web_and_userscript_e2e(tmp_path: Path) -> 
             page.wait_for_timeout(150)
 
             # Compare Plans modal displays week labels on diff slots
+            if not page.locator("#stageToolsMenu").get_attribute("open"):
+                page.click("#stageToolsMenu > summary")
             cmp_btn = page.locator("#btnComparePlans")
             assert cmp_btn.is_visible() and not cmp_btn.is_disabled()
             cmp_btn.click()

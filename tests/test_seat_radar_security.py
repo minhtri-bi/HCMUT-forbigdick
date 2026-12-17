@@ -1769,7 +1769,8 @@ def test_playwright_radar_single_popup_live_ticker_and_mobile_qa(
             page.on("pageerror", lambda err: page_errors.append(str(err)))
 
             page.goto(base, wait_until="networkidle")
-            page.wait_for_selector("#btnOpenRadar", timeout=10000)
+            page.wait_for_selector("#stageToolsMenu", timeout=10000)
+            page.click("#stageToolsMenu > summary")
 
             # 1. Strictly ONE minimalist popup (#radarModal); old drawer + 2nd modal are gone!
             assert page.locator("#radarDrawer").count() == 0
@@ -2237,6 +2238,7 @@ def test_playwright_radar_search_autocomplete_group_spread_and_error_ui(
             page.on("pageerror", lambda err: page_errors.append(str(err)))
 
             page.goto(base, wait_until="networkidle")
+            page.click("#stageToolsMenu > summary")
             page.click("#btnOpenRadar")
             page.wait_for_selector("#radarModal:not([hidden])", timeout=5000)
 
