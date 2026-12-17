@@ -85,6 +85,59 @@ const client = new Function('state','fetch','csrfToken','markConnectionRecovered
     return json.loads(run.stdout)
 
 
+def test_api_post_refreshes_stale_csrf_once() -> None:
+    script = r"""
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const calls = [];
+const response = (status, body) => ({
+  ok: status < 400,
+  status,
+  headers: new Map([['content-type', 'application/json']]),
+  json: async () => body,
+});
+const responses = [
+  response(403, { code: 'CSRF_INVALID', error: 'stale token' }),
+  response(200, { csrf_token: 'fresh' }),
+  response(200, { ok: true }),
+];
+globalThis.parseRetryAfterSeconds = () => null;
+globalThis.createCsrfError = (status, code) => new Error(`${status}:${code}`);
+const fetch = async (url, options = {}) => {
+  calls.push({ url, csrf: options.headers?.['X-CSRF-Token'] || '' });
+  return responses.shift();
+};
+const client = new Function(
+  'state',
+  'fetch',
+  'csrfToken',
+  'markConnectionRecoveredIfNeeded',
+  source + '\nreturn { apiPost };',
+)({}, fetch, 'stale', () => {});
+(async () => {
+  assert.deepEqual(await client.apiPost('/api/scan/start', { mode: 'credentials' }), { ok: true });
+  assert.deepEqual(calls, [
+    { url: '/api/scan/start', csrf: 'stale' },
+    { url: '/api/state', csrf: '' },
+    { url: '/api/scan/start', csrf: 'fresh' },
+  ]);
+  process.stdout.write('ok');
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+"""
+    run = subprocess.run(
+        ["node", "-e", script, str(_API_JS)],
+        check=False,
+        capture_output=True,
+        timeout=5,
+    )
+    assert run.returncode == 0, run.stderr.decode()
+    assert run.stdout.decode() == "ok"
+
+
 def test_issued_plans_and_variants_roundtrip_and_shrink(tmp_path: Path) -> None:
     state = AppState(root_dir=tmp_path, cloud_mode=True)
     courses = tuple(

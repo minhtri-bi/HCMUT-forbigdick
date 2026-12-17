@@ -288,6 +288,7 @@ def test_webapp_cloud_mode_multi_user_session_isolation(tmp_path):
         assert st_a["cloud_mode"] is True
         assert st_a["public_demo"] is False
         assert st_a["allow_interactive_browser"] is False
+        assert st_a["csrf_token"] == csrf_a
         assert st_a["has_cache"] is False
         assert st_a["has_workspace"] is True
         assert st_a["workspace_meta"]["term"] == "HK262"

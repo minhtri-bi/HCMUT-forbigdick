@@ -79,6 +79,7 @@ def handle_bootstrap_get(handler: Any, _ctx: ServerContext, path: str) -> bool:
     if path == "/api/state":
         _sid, cur_state, sess_headers = handler._resolve_session()
         payload = cur_state.get_state_payload()
+        payload["csrf_token"] = cur_state.csrf_token
         send_plan_json(handler, payload, sess_headers)
         return True
 
