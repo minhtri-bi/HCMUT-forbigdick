@@ -97,6 +97,13 @@
     } catch {
       data = {};
     }
+    const freshToken = String(data?.csrf_token || "").trim();
+    if (freshToken) {
+      csrfToken = freshToken;
+      if (typeof document !== "undefined") {
+        document.querySelector('meta[name="csrf-token"]')?.setAttribute("content", freshToken);
+      }
+    }
     if (!res.ok) {
       const code = String(data.code || "");
       const retryAfter = parseRetryAfterSeconds(res, data);
@@ -119,61 +126,88 @@
     return unpackPlanResponse(data);
   }
 
-  async function apiPost(url, payload) {
-    let res;
+  async function refreshCsrfTokenFromState() {
     try {
-      res = await fetch(url, {
-        method: "POST",
-        headers: {
-          ...PLAN_TRANSPORT_HEADERS,
-          "Content-Type": "application/json",
-          "X-CSRF-Token": csrfToken,
-        },
-        body: JSON.stringify(payload),
-      });
-    } catch (fetchErr) {
-      throw createNetworkError(fetchErr);
+      const data = await apiGet("/api/state");
+      return Boolean(String(data?.csrf_token || "").trim());
+    } catch {
+      return false;
     }
-    const contentType = res.headers.get("content-type") || "";
-    if (contentType.includes("text/csv") || contentType.includes("text/calendar")) {
-      if (!res.ok) {
-        if (res.status === 403) {
-          throw createCsrfError(403, "CSRF_INVALID");
+  }
+
+  async function apiPost(url, payload) {
+    let csrfRetried = false;
+    for (;;) {
+      let res;
+      try {
+        res = await fetch(url, {
+          method: "POST",
+          headers: {
+            ...PLAN_TRANSPORT_HEADERS,
+            "Content-Type": "application/json",
+            "X-CSRF-Token": csrfToken,
+          },
+          body: JSON.stringify(payload),
+        });
+      } catch (fetchErr) {
+        throw createNetworkError(fetchErr);
+      }
+      const contentType = res.headers.get("content-type") || "";
+      if (contentType.includes("text/csv") || contentType.includes("text/calendar")) {
+        if (!res.ok) {
+          if (
+            res.status === 403 &&
+            !csrfRetried &&
+            (await refreshCsrfTokenFromState())
+          ) {
+            csrfRetried = true;
+            continue;
+          }
+          if (res.status === 403) {
+            throw createCsrfError(403, "CSRF_INVALID");
+          }
+          throw new Error(`HTTP ${res.status}`);
         }
-        throw new Error(`HTTP ${res.status}`);
+        markConnectionRecoveredIfNeeded();
+        return { blob: await res.blob(), disposition: res.headers.get("content-disposition") || "" };
+      }
+      let data = {};
+      try {
+        data = await res.json();
+      } catch {
+        data = {};
+      }
+      if (!res.ok) {
+        const rawErr = String(data.error || "");
+        const code = String(data.code || "");
+        const retryAfter = parseRetryAfterSeconds(res, data);
+        const isCsrf =
+          res.status === 403 &&
+          (code === "CSRF_INVALID" || !rawErr || /csrf|token|forbidden/i.test(rawErr));
+        if (isCsrf && !csrfRetried && (await refreshCsrfTokenFromState())) {
+          csrfRetried = true;
+          continue;
+        }
+        if (isCsrf) {
+          throw createCsrfError(res.status, code);
+        }
+        const apiErr = new Error(rawErr || buildHttpErrorFallback(res.status, code, retryAfter));
+        apiErr.status = res.status;
+        apiErr.code = code;
+        apiErr.data = data;
+        if (retryAfter != null) apiErr.retryAfter = retryAfter;
+        if (res.status === 503 && code !== "QUEUE_FULL") {
+          reportConnectionLost({ reason: "maintenance", retryAfter });
+        } else if (res.status === 401 || code === "SESSION_EXPIRED") {
+          if (!String(url).startsWith("/api/scan/")) {
+            handleSessionExpired();
+          }
+        }
+        throw apiErr;
       }
       markConnectionRecoveredIfNeeded();
-      return { blob: await res.blob(), disposition: res.headers.get("content-disposition") || "" };
+      return unpackPlanResponse(data);
     }
-    let data = {};
-    try {
-      data = await res.json();
-    } catch {
-      data = {};
-    }
-    if (!res.ok) {
-      const rawErr = String(data.error || "");
-      const code = String(data.code || "");
-      const retryAfter = parseRetryAfterSeconds(res, data);
-      if (res.status === 403 && (code === "CSRF_INVALID" || !rawErr || /csrf|token|forbidden/i.test(rawErr))) {
-        throw createCsrfError(res.status, code);
-      }
-      const apiErr = new Error(rawErr || buildHttpErrorFallback(res.status, code, retryAfter));
-      apiErr.status = res.status;
-      apiErr.code = code;
-      apiErr.data = data;
-      if (retryAfter != null) apiErr.retryAfter = retryAfter;
-      if (res.status === 503 && code !== "QUEUE_FULL") {
-        reportConnectionLost({ reason: "maintenance", retryAfter });
-      } else if (res.status === 401 || code === "SESSION_EXPIRED") {
-        if (!String(url).startsWith("/api/scan/")) {
-          handleSessionExpired();
-        }
-      }
-      throw apiErr;
-    }
-    markConnectionRecoveredIfNeeded();
-    return unpackPlanResponse(data);
   }
 
   function downloadCsvBlob(blob, fallbackName, disposition) {

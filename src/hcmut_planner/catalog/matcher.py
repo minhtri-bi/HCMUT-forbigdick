@@ -6,6 +6,7 @@ import copy
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
+from heapq import nsmallest
 from typing import Any
 
 from ..domain.text import (
@@ -787,32 +788,32 @@ def search_all_catalog_courses(
     eff_limit = max(1, min(60, int(limit)))
 
     merged = _merged_official_courses(overlay=overlay)
-    ranked: list[tuple[tuple[int, int, str], dict[str, Any]]] = []
-    for code_raw, meta in merged.items():
-        if not isinstance(meta, dict):
-            continue
-        code_up = str(code_raw).strip().upper()
-        if not code_up or code_up in excluded:
-            continue
-        name = str(meta.get("name") or code_up).strip() or code_up
-        name_fold = fold_vi(name)
-        code_low = code_up.lower()
-        if not q_fold:
-            rank = 3
-        elif code_up == q_up:
-            rank = 0
-        elif q_up and code_up.startswith(q_up):
-            rank = 1
-        elif name_fold.startswith(q_fold):
-            rank = 2
-        elif q_tokens and all((tok in code_low or tok in name_fold) for tok in q_tokens):
-            rank = 3
-        elif (q_up and q_up in code_up) or q_fold in name_fold:
-            rank = 4
-        else:
-            continue
-        ranked.append(
-            (
+
+    def iter_matches():
+        for code_raw, meta in merged.items():
+            if not isinstance(meta, dict):
+                continue
+            code_up = str(code_raw).strip().upper()
+            if not code_up or code_up in excluded:
+                continue
+            name = str(meta.get("name") or code_up).strip() or code_up
+            name_fold = fold_vi(name)
+            code_low = code_up.lower()
+            if not q_fold:
+                rank = 3
+            elif code_up == q_up:
+                rank = 0
+            elif q_up and code_up.startswith(q_up):
+                rank = 1
+            elif name_fold.startswith(q_fold):
+                rank = 2
+            elif q_tokens and all((tok in code_low or tok in name_fold) for tok in q_tokens):
+                rank = 3
+            elif (q_up and q_up in code_up) or q_fold in name_fold:
+                rank = 4
+            else:
+                continue
+            yield (
                 (rank, len(code_up), code_up),
                 {
                     "code": code_up,
@@ -822,6 +823,6 @@ def search_all_catalog_courses(
                     "faculty_prefix": code_up[:2],
                 },
             )
-        )
-    ranked.sort(key=lambda pair: pair[0])
-    return [item for _, item in ranked[:eff_limit]]
+
+    ranked = nsmallest(eff_limit, iter_matches(), key=lambda pair: pair[0])
+    return [item for _, item in ranked]
