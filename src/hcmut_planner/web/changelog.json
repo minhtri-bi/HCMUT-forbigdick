@@ -1,5 +1,14 @@
 [
   {
+    "id": "2026-12-17-tu-lam-moi-phien-khi-403-csr",
+    "deployed_at": "2026-12-17T22:50:30+07:00",
+    "title": "Tự làm mới phiên khi 403 CSRF",
+    "bullets": [
+      "Đăng nhập và các thao tác MyBK: tự đồng bộ lại phiên cloud cũ rồi gửi lại yêu cầu một lần, giảm lỗi 403 sau khi app khởi động lại."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-17-landing-thoang-hon-nen-co-nh",
     "deployed_at": "2026-12-17T19:19:37+07:00",
     "title": "Landing thoáng hơn, nền có nhịp sống",
