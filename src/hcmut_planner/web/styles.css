@@ -44,6 +44,24 @@
   --frost-panel: var(--card-bg);
   --frost-float: var(--surface-float);
   --frost-filter: none;
+  /* Preserve the selected theme while the campus clock derives temporary surfaces. */
+  --theme-canvas: var(--canvas);
+  --theme-ink: var(--ink);
+  --theme-ink-secondary: var(--ink-secondary);
+  --theme-ink-muted: var(--ink-muted);
+  --theme-recessed: var(--glass-recessed);
+  --theme-pane: var(--glass-pane);
+  --theme-card: var(--card-bg);
+  --theme-card-hover: var(--card-bg-hover);
+  --theme-float: var(--surface-float);
+  --theme-control: var(--control-bg);
+  --theme-table: var(--table-bg);
+  --theme-head: var(--table-head-bg);
+  --theme-border: var(--glass-border);
+  --theme-border-strong: var(--glass-border-strong);
+  --theme-hairline: var(--hairline);
+  --theme-rim: var(--specular-rim);
+  --theme-rim-soft: var(--specular-rim-soft);
   /* Runtime campus-light surfaces: concrete values are set by the scene clock. */
   --campus-canvas: var(--canvas);
   --campus-mesh: var(--bg-mesh);
@@ -23015,7 +23033,8 @@ body.is-roadmap-mode .roadmap-blocks-grid {
     height: 26px;
   }
 
-  .theme-trigger-label {
+  .theme-trigger-label,
+  .settings-trigger-text {
     display: none;
   }
 
@@ -25053,5 +25072,209 @@ html[data-effects="minimal"] *::after {
   .share-course-check::before,
   .share-course-check::after {
     display: none !important;
+  }
+}
+/* Workspace action hierarchy: secondary discovery and settings labels stay grouped. */
+.topbar-more-menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.topbar-more-trigger,
+.stage-tools-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 4px 9px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-pill);
+  background: var(--btn-sec-bg);
+  color: var(--ink-secondary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  list-style: none;
+  box-shadow: inset 0 1px 0 var(--specular-rim-soft);
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    transform 110ms var(--ease-out);
+}
+
+.topbar-more-trigger::-webkit-details-marker,
+.stage-tools-trigger::-webkit-details-marker {
+  display: none;
+}
+
+.topbar-more-trigger:active,
+.stage-tools-trigger:active {
+  transform: scale(var(--press-scale-btn));
+}
+
+.topbar-more-menu[open] .topbar-more-trigger,
+.stage-tools-menu[open] .stage-tools-trigger {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.topbar-more-trigger svg,
+.stage-tools-trigger svg {
+  flex-shrink: 0;
+}
+
+.topbar-more-body {
+  position: absolute;
+  top: calc(100% + 9px);
+  right: 0;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: min(250px, calc(100vw - 24px));
+  padding: 8px;
+  border: 1px solid var(--border-float);
+  border-radius: var(--radius-lg);
+  background: var(--frost-float);
+  -webkit-backdrop-filter: var(--frost-filter);
+  backdrop-filter: var(--frost-filter);
+  box-shadow: var(--shadow-float);
+}
+
+.topbar-more-body > :is(.topbar-docs-link, .updates-anchor) {
+  width: 100%;
+  min-height: 34px;
+}
+
+.topbar-more-body .topbar-docs-link {
+  justify-content: flex-start;
+  padding-inline: 10px;
+  border-radius: var(--radius-sm);
+}
+
+.topbar-more-body .updates-anchor {
+  display: block;
+}
+
+.topbar-more-body .topbar-updates-btn {
+  width: 100%;
+  justify-content: flex-start;
+  min-height: 34px;
+  padding-inline: 10px;
+  border-radius: var(--radius-sm);
+}
+
+.settings-trigger-text {
+  display: inline;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-section-label {
+  margin: 10px 2px 6px;
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.settings-section-label + .theme-mode-tabs,
+.settings-section-label + .settings-pref-list {
+  margin-top: 0;
+}
+
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .topbar-more-body {
+    background: var(--surface-float);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+.stage-direct-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+.stage-tools-menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.stage-tools-menu .stage-tools-trigger {
+  min-width: 96px;
+}
+
+.stage-tools-chevron {
+  color: var(--ink-muted);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.stage-tools-menu[open] .stage-tools-chevron {
+  transform: rotate(180deg);
+}
+
+.stage-tools-menu-body {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  width: min(252px, calc(100vw - 24px));
+  padding: 8px;
+  border: 1px solid var(--border-float);
+  border-radius: var(--radius-lg);
+  background: var(--frost-float);
+  -webkit-backdrop-filter: var(--frost-filter);
+  backdrop-filter: var(--frost-filter);
+  box-shadow: var(--shadow-float);
+}
+
+.stage-tools-menu-body > :is(.btn, .export-menu-anchor) {
+  width: 100%;
+}
+
+.stage-tools-menu-body > .btn {
+  justify-content: flex-start;
+  min-height: 34px;
+}
+
+.stage-tools-menu-body .export-menu-trigger {
+  width: 100%;
+  justify-content: space-between;
+  min-height: 34px;
+}
+
+.stage-tools-menu-body .export-menu-popover {
+  right: calc(100% + 8px);
+  top: 0;
+}
+
+@media (max-width: 980px) {
+  .stage-direct-actions {
+    margin-inline-end: auto;
+  }
+
+  .stage-tools-menu {
+    margin-inline-start: auto;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .stage-tools-menu-body {
+    background: var(--surface-float);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
