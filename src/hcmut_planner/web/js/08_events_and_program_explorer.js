@@ -1,5 +1,44 @@
+  function closeWorkspaceDisclosureMenus(restoreFocus = false) {
+    let focusTarget = null;
+    for (const id of ["topbarMoreMenu", "stageToolsMenu"]) {
+      const menu = $(id);
+      if (!menu?.open) continue;
+      if (id === "topbarMoreMenu" && $("updatesPopover") && !$("updatesPopover").hidden) {
+        closeUpdatesPopover();
+      }
+      if (id === "stageToolsMenu" && $("exportMenuPopover") && !$("exportMenuPopover").hidden) {
+        closeExportMenuPopover();
+      }
+      if (restoreFocus && !focusTarget) focusTarget = menu.querySelector(":scope > summary");
+      menu.removeAttribute("open");
+    }
+    if (focusTarget && typeof focusTarget.focus === "function") {
+      focusTarget.focus();
+    }
+    return Boolean(focusTarget);
+  }
+
+
+  function closeWorkspaceDisclosureMenuFor(target) {
+    const menu = target?.closest?.("details");
+    if (!menu || !["topbarMoreMenu", "stageToolsMenu"].includes(menu.id)) return;
+    menu.removeAttribute("open");
+  }
+
   /* ---- Global Event Bindings ---- */
   document.addEventListener("click", (e) => {
+    if (e.target.closest("[data-topbar-more-close], [data-stage-tools-close]")) {
+      closeWorkspaceDisclosureMenuFor(e.target);
+    }
+    if (e.target.closest("#btnOpenSettings")) {
+      closeThemePopover(false);
+    }
+    for (const id of ["topbarMoreMenu", "stageToolsMenu"]) {
+      const menu = $(id);
+      if (menu?.open && !e.target.closest(`#${id}`)) {
+        menu.removeAttribute("open");
+      }
+    }
     const helpBtn = e.target.closest(".inline-help-btn");
     if (helpBtn) {
       e.preventDefault();
@@ -178,6 +217,7 @@
     }
 
     if (e.key === "Escape") {
+      if (closeWorkspaceDisclosureMenus(true)) return;
       if ($("inlineHelpPopover") && !$("inlineHelpPopover").hidden) {
         closeInlineHelpPopover(true);
         return;

@@ -51,6 +51,8 @@ def test_playwright_share_privacy_reversed_jobs(tmp_path: Path, width: int) -> N
                 };
             """)
             page.goto(f"http://127.0.0.1:{server.server_port}/")
+            if width > 768:
+                page.locator("#stageToolsMenu > summary").click()
             launch = page.locator(
                 "#btnShareSchedule:visible, #btnShareScheduleMobile:visible"
             ).first
@@ -90,6 +92,8 @@ def test_playwright_share_privacy_reversed_jobs(tmp_path: Path, width: int) -> N
             toggle.click()
             page.wait_for_function("jobs.length === 4")
             page.locator("#btnCloseShareModal").click()
+            if width > 768:
+                page.locator("#stageToolsMenu > summary").click()
             launch.click()
             page.wait_for_function("jobs.length === 5")
             page.evaluate("jobs[4].reject(new Error('compression failed'))")

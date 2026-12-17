@@ -44,6 +44,7 @@
   --frost-panel: var(--card-bg);
   --frost-float: var(--surface-float);
   --frost-filter: none;
+  --theme-canvas: var(--canvas);
   /* Runtime campus-light surfaces: concrete values are set by the scene clock. */
   --campus-canvas: var(--canvas);
   --campus-mesh: var(--bg-mesh);

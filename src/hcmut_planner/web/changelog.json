@@ -1,5 +1,25 @@
 [
   {
+    "id": "2026-12-17-landing-thoang-hon-nen-co-nh",
+    "deployed_at": "2026-12-17T19:19:37+07:00",
+    "title": "Landing thoáng hơn, nền có nhịp sống",
+    "bullets": [
+      "Trang chủ: giảm lớp kính đục để lịch mẫu, đăng nhập và sáu bộ màu vẫn đọc rõ trong khi thấy được cảnh CS1/CS2 phía sau.",
+      "Nền khuôn viên: thêm chuyển động ánh sáng nhẹ theo thời gian và thu gọn gallery để nội dung chính cùng xuất hiện trên màn hình desktop."
+    ],
+    "updates_tm_script": false
+  },
+  {
+    "id": "2026-12-17-gon-thanh-cong-cu-va-bo-loc",
+    "deployed_at": "2026-12-17T16:34:06+07:00",
+    "title": "Gọn thanh công cụ và bộ lọc",
+    "bullets": [
+      "Xếp lịch: gom các thao tác So sánh, Radar Slot, Chia sẻ và Xuất vào menu Công cụ để lịch dễ đọc hơn.",
+      "Cài đặt: tách rõ nhóm Giao diện khỏi các tùy chọn trải nghiệm và an toàn; Khác gom BK Hôm nay, Hướng dẫn và cập nhật."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-17-dong-bo-anh-sang-nen-khuon-v",
     "deployed_at": "2026-12-17T00:19:24+07:00",
     "title": "Đồng bộ ánh sáng nền khuôn viên",
