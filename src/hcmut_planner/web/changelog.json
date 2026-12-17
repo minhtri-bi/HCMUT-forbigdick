@@ -4,7 +4,8 @@
     "deployed_at": "2026-12-17T22:50:30+07:00",
     "title": "Tự làm mới phiên khi 403 CSRF",
     "bullets": [
-      "Đăng nhập và các thao tác MyBK: tự đồng bộ lại phiên cloud cũ rồi gửi lại yêu cầu một lần, giảm lỗi 403 sau khi app khởi động lại."
+      "Đăng nhập và các thao tác MyBK: tự đồng bộ lại phiên cloud cũ rồi gửi lại yêu cầu một lần, giảm lỗi 403 sau khi app khởi động lại.",
+      "Tìm môn: xếp hạng trực tiếp nhóm kết quả gần nhất theo giới hạn hiển thị, giảm bộ nhớ tạm khi danh mục lớn mà vẫn giữ thứ tự phù hợp."
     ],
     "updates_tm_script": false
   },
