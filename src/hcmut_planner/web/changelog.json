@@ -1,5 +1,25 @@
 [
   {
+    "id": "2026-12-18-landing-ro-trong-tam-mo-form",
+    "deployed_at": "2026-12-18T02:12:07+07:00",
+    "title": "Landing rõ trọng tâm, mở form MyBK khi cần",
+    "bullets": [
+      "Trang chủ: đưa lịch mẫu và nút Dùng thử ngay thành trọng tâm, giảm nhiễu trạng thái để sinh viên hiểu sản phẩm trước khi đăng nhập.",
+      "Đồng bộ MyBK: thu gọn form đăng nhập mặc định, vẫn giữ Trực tiếp, Mở Edge, Nhập JSON và Mã lịch sau một nút mở rõ ràng."
+    ],
+    "updates_tm_script": false
+  },
+  {
+    "id": "2026-12-18-rong-bo-cuc-ro-trong-tam-lic",
+    "deployed_at": "2026-12-18T01:14:59+07:00",
+    "title": "Rộng bố cục, rõ trọng tâm lịch",
+    "bullets": [
+      "Trang chủ: mở rộng vùng xem trước và thẻ đăng nhập theo lưới responsive để nội dung không bị co cụm trên màn hình rộng.",
+      "Xếp lịch: tăng không gian cho thời khóa biểu, chuẩn hóa nhịp khoảng cách và giữ cột phương án gọn theo từng kích thước màn hình."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-17-tu-lam-moi-phien-khi-403-csr",
     "deployed_at": "2026-12-17T22:50:30+07:00",
     "title": "Tự làm mới phiên khi 403 CSRF",

@@ -1155,12 +1155,12 @@
             So sánh lịch học, dự tính GPA và đồng bộ với Google Calendar.
           </p>
           <div class="landing-actions">
-            <button type="button" class="btn btn-secondary landing-catalog-btn" id="btnOpenCatalogLanding" title="Trải nghiệm lịch mẫu 68 ngành thuộc 13 Khoa Bách Khoa">
+            <button type="button" class="btn btn-primary landing-catalog-btn" id="btnOpenCatalogLanding" title="Trải nghiệm lịch mẫu 68 ngành thuộc 13 Khoa Bách Khoa">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
                 <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
               </svg>
-              <span>Dùng thử</span>
+              <span>Dùng thử ngay</span>
             </button>
             <div class="landing-proof-pills" aria-label="Điểm nổi bật">
               <span class="landing-proof-pill">13 Khoa · 68 Ngành</span>
@@ -1298,10 +1298,20 @@
         <section class="landing-auth-card glow-surface" id="landingLoginCard" aria-labelledby="landingCardTitle">
           <div class="auth-card-head">
             <div class="auth-card-title-row">
-              <h2 id="landingCardTitle">Đăng nhập MyBK</h2>
+              <h2 id="landingCardTitle">Đồng bộ MyBK</h2>
               <span class="auth-sso-pill">SSO · HCMUT</span>
             </div>
-            <p class="muted" id="landingCardLead">Phiên RAM cô lập · Tự xóa sau 30 phút không hoạt động.</p>
+            <p class="muted" id="landingCardLead">Chỉ đọc 100% · Chạy cục bộ · Không lưu mật khẩu.</p>
+            <div class="landing-auth-trust" aria-label="Cam kết bảo mật">
+              <span><i class="landing-auth-trust-dot" aria-hidden="true"></i>Chỉ đọc dữ liệu</span>
+              <span>Không lưu mật khẩu</span>
+            </div>
+            <button type="button" class="btn btn-secondary landing-auth-toggle" id="btnLandingConnect" aria-controls="landingLoginForm" aria-expanded="false">
+              <span id="landingConnectLabel">Đồng bộ MyBK</span>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
           </div>
 
           <div class="mode-switch" id="landingModeSwitch" role="tablist" aria-label="Phương thức quét MyBK">

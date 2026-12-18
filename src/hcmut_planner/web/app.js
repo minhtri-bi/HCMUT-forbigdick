@@ -16586,6 +16586,23 @@
     }
   }
 
+  const landingCard = $("landingLoginCard");
+  const landingConnectBtn = $("btnLandingConnect");
+  const setLandingAuthExpanded = (expanded, focusInput = false) => {
+    if (!landingCard || !landingConnectBtn) return;
+    landingCard.classList.toggle("is-expanded", expanded);
+    landingConnectBtn.setAttribute("aria-expanded", String(expanded));
+    if (expanded && focusInput) $("inpLandingUser")?.focus();
+  };
+  landingConnectBtn?.addEventListener("click", () => {
+    const expanded = !landingCard?.classList.contains("is-expanded");
+    setLandingAuthExpanded(expanded, expanded);
+  });
+
+  $("landingLoginForm")?.addEventListener("focusin", () => {
+    if (!landingCard?.classList.contains("is-expanded")) setLandingAuthExpanded(true);
+  });
+
   $("btnOpenCatalogLanding")?.addEventListener("click", (e) => {
     openProgramCatalogModal(e.currentTarget);
   });

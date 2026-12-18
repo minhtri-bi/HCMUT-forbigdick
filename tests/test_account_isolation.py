@@ -144,6 +144,7 @@ def test_playwright_logout_then_scan_another_timetable(
             page = browser.new_page(viewport={"width": 1366, "height": 768})
             page.set_default_timeout(8000)
             page.goto(f"http://127.0.0.1:{server.server_port}/")
+            page.locator("#btnLandingConnect").click()
             page.locator("#inpLandingUser").fill("alice")
             page.locator("#inpLandingPass").fill("synthetic")
             page.locator("#btnLandingSubmit").click()

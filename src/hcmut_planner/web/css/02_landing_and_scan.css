@@ -1787,3 +1787,183 @@ a.link-wipe-through,
     margin-bottom: 0;
   }
 }
+/* ==========================================================================
+   Product-first Landing System
+   ==========================================================================
+   One primary action, one product proof, and a collapsed connection path.
+   The timetable preview carries visual weight; MyBK controls stay available
+   without competing with the first-run experience.
+   */
+body.is-landing .landing {
+  padding-top: clamp(14px, 2vw, 24px);
+}
+
+body.is-landing .landing::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(90deg, var(--canvas), transparent 66%),
+    linear-gradient(180deg, var(--canvas), transparent 36%);
+  opacity: 0.34;
+}
+
+body.is-landing .topbar-sync-btn {
+  background: var(--btn-sec-bg);
+  border-color: var(--glass-border);
+  color: var(--ink-secondary);
+  box-shadow: inset 0 1px 0 var(--specular-rim-soft);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  body.is-landing .topbar-sync-btn:hover:not(:disabled) {
+    background: var(--btn-sec-hover);
+    border-color: var(--accent-border);
+    color: var(--ink);
+  }
+}
+
+body.is-landing .landing-hero-head {
+  max-width: 720px;
+}
+
+body.is-landing .landing-actions {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+body.is-landing .landing-catalog-btn {
+  min-height: 42px;
+  padding-inline: 16px;
+  box-shadow: 0 8px 20px -8px var(--accent-shadow);
+}
+
+body.is-landing .landing-proof-pills {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: min(100%, 560px);
+  gap: 0;
+  margin-top: 1px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+
+body.is-landing .landing-proof-pill {
+  min-width: 0;
+  padding: 0 12px 0 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  white-space: normal;
+  line-height: 1.35;
+}
+
+.landing-proof-pill + .landing-proof-pill {
+  padding-left: 12px;
+  border-left: 1px solid var(--hairline);
+}
+
+body.is-landing .landing-preview-card {
+  min-height: 250px;
+  border-radius: 20px;
+  box-shadow: var(--shadow-lg);
+}
+
+body.is-landing .landing-auth-card {
+  align-self: start;
+  max-width: 460px;
+  background:
+    linear-gradient(148deg, var(--specular-rim-soft), transparent 38%),
+    var(--card-bg);
+}
+
+.landing-auth-card:not(.is-expanded) {
+  padding-bottom: 20px;
+}
+
+.landing-auth-card:not(.is-expanded) :is(.mode-switch, .landing-form, .auth-privacy-strip, .auth-card-foot) {
+  display: none;
+}
+
+.landing-auth-card:not(.is-expanded) .auth-card-head {
+  margin-bottom: 0;
+}
+
+.landing-auth-card.is-expanded .auth-card-head {
+  margin-bottom: 14px;
+}
+
+.landing-auth-trust {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px 14px;
+  margin-top: 10px;
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+}
+
+.landing-auth-trust span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.landing-auth-trust-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--emerald-live);
+  box-shadow: 0 0 0 3px var(--emerald-soft);
+}
+
+.landing-auth-toggle {
+  width: 100%;
+  min-height: 44px;
+  justify-content: space-between;
+  margin-top: 15px;
+  border-color: var(--accent-border);
+}
+
+.landing-auth-toggle svg {
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.landing-auth-card.is-expanded .landing-auth-toggle svg {
+  transform: rotate(180deg);
+}
+
+@media (max-width: 980px) {
+  .landing-proof-pills {
+    width: 100%;
+  }
+
+  .landing-auth-card {
+    max-width: 660px;
+  }
+}
+
+@media (max-width: 520px) {
+  .landing-proof-pills {
+    grid-template-columns: 1fr;
+    gap: 8px;
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .landing-proof-pill {
+    padding-right: 0;
+  }
+
+  .landing-proof-pill + .landing-proof-pill {
+    padding-top: 8px;
+    padding-left: 0;
+    border-top: 1px solid var(--hairline);
+    border-left: 0;
+  }
+}

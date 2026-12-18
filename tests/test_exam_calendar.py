@@ -263,6 +263,7 @@ def test_playwright_exam_scan_preview_ics_and_google(
     page.route("**/*", route_external)
     page.clock.set_fixed_time("2026-12-13T18:00:00Z")  # Dec 14 in Vietnam, Dec 13 in UTC.
     page.goto(url)
+    page.locator("#btnLandingConnect").click()
     page.locator("#inpLandingUser").fill("alice")
     page.locator("#inpLandingPass").fill("synthetic")
     page.locator("#btnLandingSubmit").click()

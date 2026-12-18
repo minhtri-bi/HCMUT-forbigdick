@@ -1811,3 +1811,104 @@
     font-size: 16px !important;
   }
 }
+/* ==========================================================================
+   Fluid Layout System: wider landing composition, calendar-first workspace
+   ==========================================================================
+   Uses a stable 8px rhythm, shared alignment edges and content-driven
+   breakpoints. Dense timetable data stays compact; surrounding controls gain
+   room so the schedule remains the visual focal point.
+   */
+@media (min-width: 1120px) {
+  .landing {
+    padding-inline: clamp(24px, 3vw, 48px);
+  }
+
+  .landing-grid {
+    max-width: 1360px;
+    grid-template-columns: minmax(0, 1.55fr) minmax(390px, 0.95fr);
+    column-gap: clamp(32px, 4vw, 56px);
+    row-gap: 20px;
+  }
+
+  .landing-preview-card {
+    padding: 16px 18px 15px;
+  }
+
+  .landing-theme-rail {
+    gap: 16px;
+  }
+
+  .landing-bento {
+    gap: 16px;
+  }
+
+  .bento-card {
+    padding: 16px 17px;
+  }
+
+  .landing-auth-card {
+    max-width: 480px;
+    padding: 26px 28px 22px;
+  }
+}
+
+@media (min-width: 1120px) and (max-height: 800px) {
+  .landing {
+    padding-block: 12px 24px;
+  }
+
+  .landing-grid {
+    row-gap: 14px;
+  }
+
+  .landing-preview-card {
+    padding: 13px 16px 12px;
+  }
+
+  .landing-auth-card {
+    padding: 20px 24px 16px;
+  }
+
+  .bento-card {
+    padding: 12px 14px;
+  }
+}
+
+@media (max-width: 1119px) and (min-width: 981px) {
+  .landing-grid {
+    max-width: 980px;
+    grid-template-columns: minmax(0, 1.15fr) minmax(340px, 0.85fr);
+    column-gap: 24px;
+  }
+}
+
+@media (min-width: 1025px) {
+  .main-split {
+    grid-template-columns: 320px minmax(0, 1fr);
+    column-gap: 16px;
+  }
+
+  .stage-bar {
+    min-height: 50px;
+    padding: 7px 16px;
+    gap: 8px 10px;
+  }
+
+  .stage-scroll {
+    padding: 16px 20px 28px;
+  }
+
+  .calendar-card {
+    padding: 14px 16px 16px;
+  }
+}
+
+@media (max-width: 1024px) and (min-width: 981px) {
+  .main-split {
+    grid-template-columns: 248px minmax(0, 1fr);
+  }
+
+  .stage-scroll {
+    padding-inline: 14px;
+  }
+}

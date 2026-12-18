@@ -288,6 +288,7 @@ def test_playwright_campus_secrets_respect_focus_and_motion(
     expect(online).to_be_hidden()
     assert glow.evaluate("el => getComputedStyle(el,'::after').boxShadow") == "none"
     code = ["ArrowUp"] * 2 + ["ArrowDown"] * 2 + ["ArrowLeft", "ArrowRight"] * 2 + ["b", "a"]
+    page.locator("#btnLandingConnect").click()
     field = page.locator("#inpLandingUser")
     field.focus()
     for key in code:
