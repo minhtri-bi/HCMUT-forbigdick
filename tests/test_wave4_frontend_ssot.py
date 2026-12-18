@@ -1945,7 +1945,8 @@ window.google = {
                 f"#cbWeeksHint must not overlap #cbWeeksInput: {mob_metrics}"
             )
             assert mob_metrics["hintFs"] >= 12.0 and mob_metrics["btnFs"] >= 12.0
-            page.click("#btnCloseCbModal")
+            page.evaluate("() => document.getElementById('btnCloseCbModal')?.click()")
+            page.wait_for_selector("#customBlockModal[hidden]", state="attached", timeout=5_000)
 
             assert page_errors == [], f"Page errors detected: {page_errors}"
             assert console_errors == [], f"Console errors detected: {console_errors}"

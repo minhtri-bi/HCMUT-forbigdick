@@ -2,6 +2,8 @@
 
 ## 1. Decluttered Student UX Principles
 - **Calendar First, Minimal Words**: Cut tautological subtitles, repeated trust boilerplate, and inline tutorials so the Weekly Visual Timetable sits directly below a slim header and compact filter strip.
+
+- **Workspace action hierarchy**: Keep timetable navigation, status and the direct `+ Thêm khối` action visible. Group secondary planner tools (`So sánh`, `Radar Slot`, `Chia sẻ`, `Xuất`) under one glass `Công cụ` disclosure, and place `BK Hôm nay`, docs and deploy updates under `Khác`. Keep `Cài đặt` visually separate from the planner filter drawer.
 - **Keep Load-Bearing Safety Cues Inline**: Never bury time-critical or mistake-preventing cues in external docs. Always keep visible inline:
   - ĐKMH registration window countdowns & exact timestamps (`upcoming` reminder buttons only while upcoming).
   - Seat hotness / remaining slots (`🔥 Rất nóng`, `⚡ Chặt`, `1 nhóm mở`) and exact Đ1 transitions (`A01_A01 → A01_A02`, `Hủy Đ1`, concise operational dependency cues in `Trợ lý ĐKMH`).

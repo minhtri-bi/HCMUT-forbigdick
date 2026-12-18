@@ -414,7 +414,8 @@
     height: 26px;
   }
 
-  .theme-trigger-label {
+  .theme-trigger-label,
+  .settings-trigger-text {
     display: none;
   }
 

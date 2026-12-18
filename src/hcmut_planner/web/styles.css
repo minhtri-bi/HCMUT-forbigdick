@@ -44,6 +44,7 @@
   --frost-panel: var(--card-bg);
   --frost-float: var(--surface-float);
   --frost-filter: none;
+  --theme-canvas: var(--canvas);
   /* Runtime campus-light surfaces: concrete values are set by the scene clock. */
   --campus-canvas: var(--canvas);
   --campus-mesh: var(--bg-mesh);
@@ -5652,6 +5653,9 @@ html[data-campus-light] body {
 
 html[data-campus-light] .app-shell {
   color: var(--campus-ink);
+}
+
+html[data-campus-light] body:not(.is-landing) .app-shell {
   --ink: var(--campus-ink);
   --ink-secondary: var(--campus-ink-secondary);
   --ink-muted: var(--campus-ink-muted);
@@ -5684,6 +5688,49 @@ html[data-campus-light] .app-shell {
   --specular-rim-soft: var(--campus-rim-soft);
 }
 
+@keyframes campusAtmosphereDrift {
+  from {
+    opacity: 0.12;
+    transform: translate3d(-1.5%, -0.5%, 0) scale(1);
+  }
+  to {
+    opacity: 0.22;
+    transform: translate3d(1.5%, 0.5%, 0) scale(1.035);
+  }
+}
+
+
+.campus-scene::after {
+  content: "";
+  position: absolute;
+  inset: -4%;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      ellipse at 20% 15%,
+      color-mix(in srgb, var(--campus-phase-color) 36%, transparent),
+      transparent 55%
+    ),
+    linear-gradient(
+      180deg,
+      transparent 52%,
+      color-mix(in srgb, var(--campus-phase-color) 18%, transparent)
+    );
+  mix-blend-mode: soft-light;
+  animation: campusAtmosphereDrift 18s ease-in-out infinite alternate;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .campus-scene::after {
+    animation: none;
+    opacity: 0.16;
+  }
+}
+
+html[data-effects="minimal"] .campus-scene::after {
+  animation: none;
+  opacity: 0.16;
+}
 
 /* Keep the campus visible outside the panels; shade reading surfaces locally. */
 body.is-landing {
@@ -5793,10 +5840,17 @@ body.is-landing {
 }
 
 .campus-scene:not([hidden]) ~ .app-shell :is(.landing-hero-head, .landing-palette-head) {
-  padding: 14px 18px;
+  padding: 12px 16px;
   border-radius: var(--radius-xl);
-  background: var(--glass-pane);
-  border: 1px solid var(--glass-border-strong);
+  background:
+    linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--campus-phase-color) 10%, transparent),
+      transparent 46%
+    ),
+    color-mix(in srgb, var(--card-bg) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--campus-phase-color) 28%, var(--glass-border-strong));
+  box-shadow: inset 0 1px 0 var(--specular-rim-soft), var(--shadow-sm);
 }
 
 /* A single frosted surface per grid. Text, course colors and drag states
@@ -6632,12 +6686,12 @@ button.brand {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 20px 18px 30px;
+  padding: 14px 18px 24px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: flex-start;
-  gap: 12px;
+  gap: 10px;
   background: transparent;
   isolation: isolate;
 }
@@ -6654,7 +6708,7 @@ button.brand {
     radial-gradient(var(--scan-dot-grid) 1px, transparent 1px);
   background-size: 100% 100%, 100% 100%, 24px 24px;
   background-position: 0 0, 0 0, 12px 12px;
-  opacity: 0.76;
+  opacity: 0.24;
 }
 
 .landing-grid {
@@ -6807,12 +6861,14 @@ button.brand {
   white-space: nowrap;
 }
 
-/* Keep the sample and sign-in at the same elevation, with solid reading wells. */
+/* Keep sample and sign-in distinct while letting the campus stay visible. */
 .landing-preview-card,
 .landing-auth-card {
-  background: linear-gradient(128deg, var(--specular-rim-soft), transparent 34%), var(--frost-panel);
-  -webkit-backdrop-filter: var(--frost-filter);
-  backdrop-filter: var(--frost-filter);
+  background:
+    linear-gradient(128deg, var(--specular-rim-soft), transparent 34%),
+    color-mix(in srgb, var(--card-bg) 76%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(125%);
+  backdrop-filter: blur(14px) saturate(125%);
   animation: landingCardRise var(--dur-sheet) var(--ease-out) backwards;
 }
 
@@ -6829,7 +6885,9 @@ button.brand {
 }
 
 .landing-preview-card[data-preview-theme] {
-  background: var(--card-bg);
+  background:
+    linear-gradient(128deg, var(--specular-rim-soft), transparent 34%),
+    color-mix(in srgb, var(--card-bg) 76%, transparent);
 }
 
 .landing-preview-bar {
@@ -6900,7 +6958,7 @@ button.brand {
   gap: 6px;
   padding: 5px 5px 7px;
   border-radius: var(--radius-md);
-  background: var(--glass-pane);
+  background: color-mix(in srgb, var(--card-bg) 68%, transparent);
   border: 1px solid var(--glass-border-strong);
   color: var(--ink-secondary);
   font: 600 var(--fs-sm)/1.4 var(--font-sans);
@@ -7203,7 +7261,7 @@ button.brand {
   gap: 6px;
   padding: 12px 13px;
   border-radius: 16px;
-  background: var(--glass-card);
+  background: color-mix(in srgb, var(--card-bg) 78%, transparent);
   border: 1px solid var(--glass-border);
   box-shadow: var(--shadow-sm);
   min-width: 0;
@@ -7643,10 +7701,11 @@ a.link-wipe-through,
   }
 }
 
-/* Keep the gallery in view on short laptops even with two recent update rows. */
-@media (min-width: 1120px) and (max-height: 860px) {
+/* Keep the gallery in view on short laptops, including 900–1000px work areas. */
+@media (min-width: 1120px) and (max-height: 1000px) {
   .landing {
     padding-top: 8px;
+    padding-bottom: 18px;
     gap: 8px;
   }
 
@@ -7680,6 +7739,20 @@ a.link-wipe-through,
     padding: 16px 20px 12px;
   }
 
+  .landing-form .field-group {
+    margin-bottom: 8px;
+  }
+
+  .landing-headless-toggle {
+    margin-bottom: 8px;
+  }
+
+  .landing-advanced {
+    margin-top: 2px;
+    margin-bottom: 8px;
+    padding-block: 6px;
+  }
+
   .auth-card-foot {
     flex-flow: row wrap;
     align-items: center;
@@ -7706,6 +7779,15 @@ a.link-wipe-through,
     flex-direction: column;
     gap: 8px;
     margin-bottom: 0;
+  }
+
+  .landing-theme-rail {
+    gap: 8px;
+  }
+
+  .landing-theme-tile {
+    grid-template-rows: 48px 1fr;
+    padding-block: 4px 6px;
   }
 }
 /* ==========================================================================
@@ -23195,7 +23277,8 @@ body.is-roadmap-mode .roadmap-blocks-grid {
     height: 26px;
   }
 
-  .theme-trigger-label {
+  .theme-trigger-label,
+  .settings-trigger-text {
     display: none;
   }
 
@@ -25334,5 +25417,209 @@ html[data-effects="minimal"] *::after {
   .share-course-check::before,
   .share-course-check::after {
     display: none !important;
+  }
+}
+/* Workspace action hierarchy: secondary discovery and settings labels stay grouped. */
+.topbar-more-menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.topbar-more-trigger,
+.stage-tools-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 4px 9px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-pill);
+  background: var(--btn-sec-bg);
+  color: var(--ink-secondary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  list-style: none;
+  box-shadow: inset 0 1px 0 var(--specular-rim-soft);
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    transform 110ms var(--ease-out);
+}
+
+.topbar-more-trigger::-webkit-details-marker,
+.stage-tools-trigger::-webkit-details-marker {
+  display: none;
+}
+
+.topbar-more-trigger:active,
+.stage-tools-trigger:active {
+  transform: scale(var(--press-scale-btn));
+}
+
+.topbar-more-menu[open] .topbar-more-trigger,
+.stage-tools-menu[open] .stage-tools-trigger {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.topbar-more-trigger svg,
+.stage-tools-trigger svg {
+  flex-shrink: 0;
+}
+
+.topbar-more-body {
+  position: absolute;
+  top: calc(100% + 9px);
+  right: 0;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: min(250px, calc(100vw - 24px));
+  padding: 8px;
+  border: 1px solid var(--border-float);
+  border-radius: var(--radius-lg);
+  background: var(--frost-float);
+  -webkit-backdrop-filter: var(--frost-filter);
+  backdrop-filter: var(--frost-filter);
+  box-shadow: var(--shadow-float);
+}
+
+.topbar-more-body > :is(.topbar-docs-link, .updates-anchor) {
+  width: 100%;
+  min-height: 34px;
+}
+
+.topbar-more-body .topbar-docs-link {
+  justify-content: flex-start;
+  padding-inline: 10px;
+  border-radius: var(--radius-sm);
+}
+
+.topbar-more-body .updates-anchor {
+  display: block;
+}
+
+.topbar-more-body .topbar-updates-btn {
+  width: 100%;
+  justify-content: flex-start;
+  min-height: 34px;
+  padding-inline: 10px;
+  border-radius: var(--radius-sm);
+}
+
+.settings-trigger-text {
+  display: inline;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-section-label {
+  margin: 10px 2px 6px;
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.settings-section-label + .theme-mode-tabs,
+.settings-section-label + .settings-pref-list {
+  margin-top: 0;
+}
+
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .topbar-more-body {
+    background: var(--surface-float);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+.stage-direct-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+.stage-tools-menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.stage-tools-menu .stage-tools-trigger {
+  min-width: 96px;
+}
+
+.stage-tools-chevron {
+  color: var(--ink-muted);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.stage-tools-menu[open] .stage-tools-chevron {
+  transform: rotate(180deg);
+}
+
+.stage-tools-menu-body {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  width: min(252px, calc(100vw - 24px));
+  padding: 8px;
+  border: 1px solid var(--border-float);
+  border-radius: var(--radius-lg);
+  background: var(--frost-float);
+  -webkit-backdrop-filter: var(--frost-filter);
+  backdrop-filter: var(--frost-filter);
+  box-shadow: var(--shadow-float);
+}
+
+.stage-tools-menu-body > :is(.btn, .export-menu-anchor) {
+  width: 100%;
+}
+
+.stage-tools-menu-body > .btn {
+  justify-content: flex-start;
+  min-height: 34px;
+}
+
+.stage-tools-menu-body .export-menu-trigger {
+  width: 100%;
+  justify-content: space-between;
+  min-height: 34px;
+}
+
+.stage-tools-menu-body .export-menu-popover {
+  right: calc(100% + 8px);
+  top: 0;
+}
+
+@media (max-width: 980px) {
+  .stage-direct-actions {
+    margin-inline-end: auto;
+  }
+
+  .stage-tools-menu {
+    margin-inline-start: auto;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .stage-tools-menu-body {
+    background: var(--surface-float);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }

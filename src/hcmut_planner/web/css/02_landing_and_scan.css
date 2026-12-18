@@ -711,12 +711,12 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 20px 18px 30px;
+  padding: 14px 18px 24px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: flex-start;
-  gap: 12px;
+  gap: 10px;
   background: transparent;
   isolation: isolate;
 }
@@ -733,7 +733,7 @@
     radial-gradient(var(--scan-dot-grid) 1px, transparent 1px);
   background-size: 100% 100%, 100% 100%, 24px 24px;
   background-position: 0 0, 0 0, 12px 12px;
-  opacity: 0.76;
+  opacity: 0.24;
 }
 
 .landing-grid {
@@ -886,12 +886,14 @@
   white-space: nowrap;
 }
 
-/* Keep the sample and sign-in at the same elevation, with solid reading wells. */
+/* Keep sample and sign-in distinct while letting the campus stay visible. */
 .landing-preview-card,
 .landing-auth-card {
-  background: linear-gradient(128deg, var(--specular-rim-soft), transparent 34%), var(--frost-panel);
-  -webkit-backdrop-filter: var(--frost-filter);
-  backdrop-filter: var(--frost-filter);
+  background:
+    linear-gradient(128deg, var(--specular-rim-soft), transparent 34%),
+    color-mix(in srgb, var(--card-bg) 76%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(125%);
+  backdrop-filter: blur(14px) saturate(125%);
   animation: landingCardRise var(--dur-sheet) var(--ease-out) backwards;
 }
 
@@ -908,7 +910,9 @@
 }
 
 .landing-preview-card[data-preview-theme] {
-  background: var(--card-bg);
+  background:
+    linear-gradient(128deg, var(--specular-rim-soft), transparent 34%),
+    color-mix(in srgb, var(--card-bg) 76%, transparent);
 }
 
 .landing-preview-bar {
@@ -979,7 +983,7 @@
   gap: 6px;
   padding: 5px 5px 7px;
   border-radius: var(--radius-md);
-  background: var(--glass-pane);
+  background: color-mix(in srgb, var(--card-bg) 68%, transparent);
   border: 1px solid var(--glass-border-strong);
   color: var(--ink-secondary);
   font: 600 var(--fs-sm)/1.4 var(--font-sans);
@@ -1282,7 +1286,7 @@
   gap: 6px;
   padding: 12px 13px;
   border-radius: 16px;
-  background: var(--glass-card);
+  background: color-mix(in srgb, var(--card-bg) 78%, transparent);
   border: 1px solid var(--glass-border);
   box-shadow: var(--shadow-sm);
   min-width: 0;
@@ -1722,10 +1726,11 @@ a.link-wipe-through,
   }
 }
 
-/* Keep the gallery in view on short laptops even with two recent update rows. */
-@media (min-width: 1120px) and (max-height: 860px) {
+/* Keep the gallery in view on short laptops, including 900–1000px work areas. */
+@media (min-width: 1120px) and (max-height: 1000px) {
   .landing {
     padding-top: 8px;
+    padding-bottom: 18px;
     gap: 8px;
   }
 
@@ -1759,6 +1764,20 @@ a.link-wipe-through,
     padding: 16px 20px 12px;
   }
 
+  .landing-form .field-group {
+    margin-bottom: 8px;
+  }
+
+  .landing-headless-toggle {
+    margin-bottom: 8px;
+  }
+
+  .landing-advanced {
+    margin-top: 2px;
+    margin-bottom: 8px;
+    padding-block: 6px;
+  }
+
   .auth-card-foot {
     flex-flow: row wrap;
     align-items: center;
@@ -1785,6 +1804,15 @@ a.link-wipe-through,
     flex-direction: column;
     gap: 8px;
     margin-bottom: 0;
+  }
+
+  .landing-theme-rail {
+    gap: 8px;
+  }
+
+  .landing-theme-tile {
+    grid-template-rows: 48px 1fr;
+    padding-block: 4px 6px;
   }
 }
 /* ==========================================================================

@@ -177,8 +177,12 @@ def test_playwright_what_if_drag_cancel_then_keyboard_apply(planner) -> None:
     assert not applies
 
     page.locator("#btnModePlanner").click()
-    source.press("Enter")
+    expect(source).to_be_visible()
+    source.focus()
+    page.keyboard.press("Enter")
+    page.wait_for_selector("#coursePopover [data-repair-choose]", state="visible", timeout=5_000)
     page.locator("#coursePopover [data-repair-choose]").press("Enter")
+    page.wait_for_selector(f'[data-repair-group="{target}"]', state="visible", timeout=5_000)
     page.locator(f'[data-repair-group="{target}"]').press("Enter")
     _check_preview(page, before, after)
     [option] = previews[-1].json()["options"]

@@ -144,7 +144,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261216ambient">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261217landing">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -424,7 +424,13 @@
           </div>
         </div>
 
-        <button type="button" class="topbar-docs-link campus-trigger" id="btnCampusNews" aria-label="BK Hôm nay" aria-haspopup="dialog" aria-controls="campusModal" title="BK Hôm nay · Thông báo của trường">
+        <details class="topbar-more-menu" id="topbarMoreMenu">
+          <summary class="topbar-more-trigger" aria-label="Mở tiện ích khác">
+            <span>Khác</span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          </summary>
+          <div class="topbar-more-body">
+        <button type="button" class="topbar-docs-link campus-trigger" id="btnCampusNews" data-topbar-more-close aria-label="BK Hôm nay" aria-haspopup="dialog" aria-controls="campusModal" title="BK Hôm nay · Thông báo của trường">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
             <path d="M5 20a2 2 0 0 1-2-2V7h4m-2 13a2 2 0 0 0 2-2V4h14v14a2 2 0 0 1-2 2H5Z"></path>
             <path d="M11 8h6m-6 4h6m-6 4h3"></path>
@@ -433,7 +439,7 @@
         </button>
 
         <!-- Standalone Student Docs Link & 24h Updates Popover -->
-        <a class="topbar-docs-link" id="btnOpenDocs" href="/docs" target="_blank" rel="noopener noreferrer" title="Hướng dẫn sử dụng &amp; quy chế Bách Khoa">
+        <a class="topbar-docs-link" id="btnOpenDocs" data-topbar-more-close href="/docs" target="_blank" rel="noopener noreferrer" title="Hướng dẫn sử dụng &amp; quy chế Bách Khoa">
           ? Hướng dẫn
         </a>
 
@@ -455,6 +461,8 @@
             </div>
           </div>
         </div>
+          </div>
+        </details>
 
         <!-- MyBK Sync Action -->
         <button type="button" class="btn btn-primary topbar-sync-btn" id="btnOpenLogin">
@@ -488,6 +496,7 @@
               <span class="theme-dot-accent" style="background:#F4F4F5"></span>
             </span>
             <span class="theme-trigger-label sr-only" id="themeTriggerLabel">Đen thuần</span>
+            <span class="settings-trigger-text">Cài đặt</span>
           </button>
 
           <div
@@ -507,6 +516,7 @@
               </button>
             </div>
 
+            <div class="settings-section-label">Giao diện</div>
             <div class="theme-mode-tabs" id="themeModeTabs" role="tablist" aria-label="Chế độ chọn giao diện">
               <button
                 type="button"
@@ -824,6 +834,7 @@
             </div>
 
             <div class="settings-divider" aria-hidden="true"></div>
+            <div class="settings-section-label">Trải nghiệm &amp; an toàn</div>
 
             <div class="settings-pref-list">
               <div class="settings-pref-row">
@@ -1614,6 +1625,7 @@
             <span class="bar-divider stage-divider" aria-hidden="true"></span>
 
             <div class="stage-bar-right">
+              <div class="stage-direct-actions">
               <button type="button" class="btn btn-secondary btn-sm stage-add-btn" id="btnAddCustomBlock" title="Thêm khối tự tạo hoặc giờ bận (cũng có thể chuột phải / nhấn giữ trực tiếp trên ô trống của lịch)">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <line x1="12" y1="5" x2="12" y2="19"></line>
@@ -1622,7 +1634,15 @@
                 <span>Thêm khối</span>
               </button>
               <button type="button" class="inline-help-btn" data-help-key="calendar_custom_block" aria-label="Cách thêm khối hoặc chèn môn trên lưới lịch" title="Mẹo thao tác nhanh trên lưới lịch">?</button>
-              <button type="button" class="btn btn-secondary btn-sm stage-compare-btn" id="btnComparePlans" title="So sánh trực tiếp hai phương án xếp lịch">
+              </div>
+              <details class="stage-tools-menu" id="stageToolsMenu">
+                <summary class="stage-tools-trigger" aria-label="Mở công cụ lịch">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true"><path d="M12 3v18M3 12h18"></path></svg>
+                  <span>Công cụ</span>
+                  <svg class="stage-tools-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                </summary>
+                <div class="stage-tools-menu-body">
+              <button type="button" class="btn btn-secondary btn-sm stage-compare-btn" id="btnComparePlans" data-stage-tools-close title="So sánh trực tiếp hai phương án xếp lịch">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <polyline points="17 1 21 5 17 9"></polyline>
                   <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
@@ -1631,7 +1651,7 @@
                 </svg>
                 <span>So sánh</span>
               </button>
-              <button type="button" class="btn btn-secondary btn-sm stage-radar-btn" id="btnOpenRadar" aria-haspopup="dialog" aria-controls="radarModal" title="Radar Slot: theo dõi sĩ số thực tế &amp; săn cơ hội nâng điểm Rubric v2 (100% chỉ đọc)">
+              <button type="button" class="btn btn-secondary btn-sm stage-radar-btn" id="btnOpenRadar" data-stage-tools-close aria-haspopup="dialog" aria-controls="radarModal" title="Radar Slot: theo dõi sĩ số thực tế &amp; săn cơ hội nâng điểm Rubric v2 (100% chỉ đọc)">
                 <span class="radar-btn-dot" id="radarBtnDot" hidden aria-hidden="true"></span>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="12" cy="12" r="9"></circle>
@@ -1641,7 +1661,7 @@
                 <span>Radar Slot</span>
                 <span class="count-pill num radar-unread-pill" id="radarUnreadBadge" hidden>0</span>
               </button>
-              <button type="button" class="btn btn-secondary btn-sm stage-share-btn" id="btnShareSchedule" title="Tạo mã chia sẻ lịch hoặc ghép lịch với bạn bè">
+              <button type="button" class="btn btn-secondary btn-sm stage-share-btn" id="btnShareSchedule" data-stage-tools-close title="Tạo mã chia sẻ lịch hoặc ghép lịch với bạn bè">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="18" cy="5" r="3"></circle>
                   <circle cx="6" cy="12" r="3"></circle>
@@ -1723,6 +1743,8 @@
                   </div>
                 </div>
               </div>
+                </div>
+              </details>
             </div>
           </div>
 
@@ -4232,8 +4254,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261216ambient"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261216ambient"></script>
+  <script src="/static/sfx.js?v=20261217landing"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261217landing"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {
