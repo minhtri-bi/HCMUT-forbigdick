@@ -982,7 +982,7 @@ def test_minimalist_ui_button_labels_and_tooltips_contract():
         "btnOpenShareFromAuth": "Mã lịch",
         "btnLandingSubmit": "Quét MyBK",
         "btnLandingUploadJson": "Nhập JSON",
-        "btnOpenCatalogLanding": "Dùng thử",
+        "btnOpenCatalogLanding": "Dùng thử ngay",
         "btnLandingCache": "Bản cũ",
         "btnLaunchMybkHighlight": "Mở MyBK ↗",
         "btnShareLaunchMybkTm": "Mở MyBK ↗",

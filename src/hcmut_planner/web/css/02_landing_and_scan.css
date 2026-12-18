@@ -1978,7 +1978,7 @@ body.is-landing .landing-auth-card {
 
 @media (max-width: 520px) {
   .landing-proof-pills {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
     padding-top: 0;
     border-top: 0;
