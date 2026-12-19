@@ -314,13 +314,13 @@
           emerald: { h: 155, s: 0.68, l: 0.54 },
           amber: { h: 36, s: 0.85, l: 0.58 },
           rose: { h: 350, s: 0.82, l: 0.66 },
-          teal: { h: 262, s: 0.62, l: 0.74 },
+          teal: { h: 188, s: 0.62, l: 0.74 },
         }
       : {
           emerald: { h: 158, s: 0.76, l: 0.28 },
           amber: { h: 34, s: 0.94, l: 0.36 },
           rose: { h: 346, s: 0.72, l: 0.44 },
-          teal: { h: 248, s: 0.42, l: 0.44 },
+          teal: { h: 188, s: 0.42, l: 0.44 },
         };
 
     const shiftIfClashing = (spec, fallbackShift) => {

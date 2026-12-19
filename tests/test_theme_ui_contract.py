@@ -309,6 +309,46 @@ def test_app_js_theme_api_and_canvas_palettes_contract() -> None:
         assert f'"{css_var}"' in js
 
 
+def test_runtime_and_exporter_light_roles_match_cyan_theme_tokens() -> None:
+    studio = (WEB_DIR / "js" / "01_theme_studio.js").read_text(encoding="utf-8")
+    exporter = (WEB_DIR / "js" / "14_wallpaper_exporter.js").read_text(encoding="utf-8")
+
+    # Custom semantic light slots keep the existing dark/light contrast levels,
+    # but their hue must stay in the cyan/teal family used by 00_tokens.css.
+    assert "teal: { h: 188, s: 0.62, l: 0.74 }" in studio
+    assert "teal: { h: 188, s: 0.42, l: 0.44 }" in studio
+    assert "teal: { h: 262" not in studio
+    assert "teal: { h: 248" not in studio
+
+    expected_light_roles = (
+        ("rgba(79, 179, 194, 0.14)", "#4fb3c2"),
+        ("rgba(67, 183, 197, 0.14)", "#43b7c5"),
+        ("rgba(60, 137, 173, 0.14)", "#3c89ad"),
+        ("rgba(70, 181, 196, 0.14)", "#46b5c4"),
+        ("rgba(25, 112, 123, 0.10)", "#19707b"),
+        ("rgba(40, 109, 120, 0.10)", "#286d78"),
+    )
+    for bg, stroke in expected_light_roles:
+        assert f'light: "{bg}"' in exporter
+        assert f'light: "{stroke}"' in exporter
+
+    # Violet remains reserved for explicit user-created custom blocks.
+    assert exporter.count('custom: "rgba(167, 139, 250, 0.20)"') == 4
+    assert 'custom: "rgba(124, 58, 237, 0.12)"' in exporter
+    assert 'custom: "rgba(124, 58, 237, 0.11)"' in exporter
+
+
+def test_campus_transparency_slider_feeds_workspace_surfaces() -> None:
+    css = (WEB_DIR / "css" / "01_campus_scene.css").read_text(encoding="utf-8")
+
+    assert "--campus-glass: color-mix(" in css
+    assert (
+        "background: linear-gradient(135deg, var(--specular-rim-soft), transparent 44%), var(--campus-glass);"
+        in css
+    )
+    assert css.count("background: var(--campus-glass);") >= 4
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_anti_fouc_bootstrap_and_app_js_syntax_with_node() -> None:
     # 1. Full syntax check on app.js

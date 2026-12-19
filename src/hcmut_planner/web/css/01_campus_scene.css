@@ -22,41 +22,10 @@ html body:not(.is-landing) {
 }
 
 
-html[data-campus-light] .app-shell {
-  color: var(--campus-ink);
-}
 
+/* Campus phase colours belong to the canvas; workspace reading surfaces keep the theme ladder. */
 html[data-campus-light] body:not(.is-landing) .app-shell {
-  --ink: var(--campus-ink);
-  --ink-secondary: var(--campus-ink-secondary);
-  --ink-muted: var(--campus-ink-muted);
-  --btn-sec-bg: color-mix(in srgb, var(--campus-phase-color) 10%, transparent);
-  --btn-sec-hover: color-mix(in srgb, var(--campus-phase-color) 18%, transparent);
-  --bar-tint: color-mix(in srgb, var(--campus-phase-color) 5%, transparent);
-  --canvas: var(--campus-canvas);
-  --bg-base: var(--campus-canvas);
-  --glass-recessed: var(--campus-recessed);
-  --glass-pane: var(--campus-pane);
-  --glass-card: var(--campus-card);
-  --glass-elevated: var(--campus-float);
-  --surface-calm: var(--campus-pane);
-  --surface-float: var(--campus-float);
-  --card-bg: var(--campus-card);
-  --card-bg-hover: var(--campus-card-hover);
-  --subcard-bg: var(--campus-recessed);
-  --table-bg: var(--campus-table);
-  --table-head-bg: var(--campus-head);
-  --control-bg: var(--campus-control);
-  --control-bg-hover: var(--campus-card-hover);
-  --scan-banner-bg: var(--campus-pane);
-  --select-option-bg: var(--campus-card);
-  --frost-panel: var(--campus-pane);
-  --frost-float: var(--campus-float);
-  --glass-border: var(--campus-border);
-  --glass-border-strong: var(--campus-border-strong);
-  --hairline: var(--campus-hairline);
-  --specular-rim: var(--campus-rim);
-  --specular-rim-soft: var(--campus-rim-soft);
+  color: var(--ink);
 }
 
 @keyframes campusAtmosphereDrift {
@@ -122,6 +91,11 @@ body.is-landing {
   width: 100%;
   height: 100%;
   image-rendering: pixelated;
+}
+
+/* Keep the campus signature visible at the workspace edge, not through its reading surfaces. */
+html body:not(.is-landing) .campus-scene canvas {
+  opacity: 0.3;
 }
 
 .campus-scene .campus-life {
@@ -239,10 +213,10 @@ body.is-landing {
 body[data-app-mode="planner"] .campus-scene[data-glass]:not([hidden]) ~ .app-shell .stage::before,
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell .bkal-preview-pane:has(.bkal-week-grid-wrap:not([hidden])) {
   background: linear-gradient(135deg, var(--specular-rim-soft), transparent 44%), var(--campus-glass);
-  -webkit-backdrop-filter: blur(4px) saturate(115%);
-  backdrop-filter: blur(4px) saturate(115%);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   border-color: var(--glass-border-strong);
-  box-shadow: inset 0 1px 0 var(--specular-rim), var(--shadow-md);
+  box-shadow: var(--shadow-sm);
 }
 
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.bkal-hero, .bkal-config-pane) {
@@ -253,24 +227,23 @@ body[data-app-mode="planner"] .campus-scene[data-glass]:not([hidden]) ~ .app-she
 
 @media (min-width: 769px) {
   .campus-scene[data-glass]:not([hidden]) ~ .app-shell .calendar-card {
-    background: transparent;
+    background: var(--campus-glass);
   }
 }
 
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell .bkal-week-grid-wrap {
-  background: var(--table-bg);
+  background: var(--campus-glass);
   --hairline: var(--glass-border-strong);
 }
 
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.timetable-grid, .bkal-week-grid) {
-  background: transparent;
+  background: var(--campus-glass);
   --hairline: var(--glass-border-strong);
   --table-head-bg: var(--campus-label);
 }
 
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.timetable-grid, .bkal-week-grid) td:has(.slot-block, .bkal-grid-card) {
-  background: var(--table-bg);
-  background-clip: content-box;
+  background: var(--campus-glass);
 }
 
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.stage-bar, .calendar-foot-bar, .bkal-preview-head) {

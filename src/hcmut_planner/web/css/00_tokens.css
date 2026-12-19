@@ -77,8 +77,8 @@
 @supports (color: color-mix(in srgb, black, transparent)) and ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   @media not (prefers-reduced-transparency: reduce) {
     html:not([data-effects="minimal"], [data-material="solid"], [data-material="contrast"]) {
-      --frost-panel: color-mix(in srgb, var(--card-bg) 78%, transparent);
-      --frost-float: color-mix(in srgb, var(--surface-float) 90%, transparent);
+      --frost-panel: color-mix(in srgb, var(--card-bg) 92%, transparent);
+      --frost-float: color-mix(in srgb, var(--surface-float) 96%, transparent);
       --frost-filter: var(--blur-elevated);
     }
   }
@@ -136,10 +136,10 @@ html[data-theme="dark"] {
   --rose-border: rgba(240, 104, 125, 0.34);
   --rose-ink: #fca6b4;
 
-  --teal: #b497e8;
-  --teal-soft: rgba(180, 151, 232, 0.13);
-  --teal-border: rgba(180, 151, 232, 0.30);
-  --teal-ink: #ddd0fa;
+  --teal: #4fb3c2;
+  --teal-soft: rgba(79, 179, 194, 0.13);
+  --teal-border: rgba(79, 179, 194, 0.30);
+  --teal-ink: #9be0e7;
 
   /* 5-Tier Monotonic OLED Noir Ladder: #000 -> #0a0a0d -> #111116 -> #18181f -> #21212a -> #2c2c38 */
   --glass-recessed: rgba(10, 10, 13, 0.94);
@@ -195,8 +195,8 @@ html[data-theme="dark"] {
   --slot-focus-border: rgba(52, 211, 153, 0.34);
   --slot-retake-bg: rgba(240, 104, 125, 0.15);
   --slot-retake-border: rgba(240, 104, 125, 0.36);
-  --slot-light-bg: rgba(180, 151, 232, 0.14);
-  --slot-light-border: rgba(180, 151, 232, 0.32);
+  --slot-light-bg: rgba(79, 179, 194, 0.14);
+  --slot-light-border: rgba(79, 179, 194, 0.32);
 
   /* Chrome & Utility Tokens */
   --scrollbar-thumb: rgba(255, 255, 255, 0.20);
@@ -288,10 +288,10 @@ html[data-theme="graphite-amber"] {
   --rose-border: rgba(240, 99, 120, 0.36);
   --rose-ink: #fba4b2;
 
-  --teal: #a994e8;
-  --teal-soft: rgba(169, 148, 232, 0.14);
-  --teal-border: rgba(169, 148, 232, 0.32);
-  --teal-ink: #d8cdfa;
+  --teal: #43b7c5;
+  --teal-soft: rgba(67, 183, 197, 0.14);
+  --teal-border: rgba(67, 183, 197, 0.32);
+  --teal-ink: #8bdde6;
 
   /* 5-Tier Warm Graphite Ladder: #121110 -> #191715 -> #201d1a -> #292521 -> #332e29 -> #3f3933 */
   --glass-recessed: rgba(25, 23, 21, 0.90);
@@ -345,8 +345,8 @@ html[data-theme="graphite-amber"] {
   --slot-focus-border: rgba(52, 211, 153, 0.34);
   --slot-retake-bg: rgba(240, 99, 120, 0.15);
   --slot-retake-border: rgba(240, 99, 120, 0.36);
-  --slot-light-bg: rgba(169, 148, 232, 0.14);
-  --slot-light-border: rgba(169, 148, 232, 0.32);
+  --slot-light-bg: rgba(67, 183, 197, 0.14);
+  --slot-light-border: rgba(67, 183, 197, 0.32);
 
   --scrollbar-thumb: rgba(248, 236, 218, 0.20);
   --scrollbar-thumb-hover: rgba(248, 236, 218, 0.34);
@@ -437,10 +437,10 @@ html[data-theme="obsidian-pine"] {
   --rose-border: rgba(240, 107, 130, 0.36);
   --rose-ink: #fba8b7;
 
-  --teal: #b296e6;
-  --teal-soft: rgba(178, 150, 230, 0.14);
-  --teal-border: rgba(178, 150, 230, 0.32);
-  --teal-ink: #dcd0f8;
+  --teal: #3c89ad;
+  --teal-soft: rgba(60, 137, 173, 0.14);
+  --teal-border: rgba(60, 137, 173, 0.32);
+  --teal-ink: #87c7e7;
 
   /* 5-Tier Deep Pine Ladder: #070d0a -> #0c1612 -> #12201a -> #182b23 -> #21382e -> #2b483b */
   --glass-recessed: rgba(12, 22, 18, 0.90);
@@ -494,8 +494,8 @@ html[data-theme="obsidian-pine"] {
   --slot-focus-border: rgba(74, 222, 128, 0.34);
   --slot-retake-bg: rgba(240, 107, 130, 0.15);
   --slot-retake-border: rgba(240, 107, 130, 0.36);
-  --slot-light-bg: rgba(178, 150, 230, 0.14);
-  --slot-light-border: rgba(178, 150, 230, 0.32);
+  --slot-light-bg: rgba(60, 137, 173, 0.14);
+  --slot-light-border: rgba(60, 137, 173, 0.32);
 
   --scrollbar-thumb: rgba(215, 245, 230, 0.20);
   --scrollbar-thumb-hover: rgba(215, 245, 230, 0.34);
@@ -586,10 +586,10 @@ html[data-theme="noir-burgundy"] {
   --rose-border: rgba(242, 78, 99, 0.38);
   --rose-ink: #ff9da9;
 
-  --teal: #91a8f5;
-  --teal-soft: rgba(145, 168, 245, 0.14);
-  --teal-border: rgba(145, 168, 245, 0.32);
-  --teal-ink: #c8d5ff;
+  --teal: #46b5c4;
+  --teal-soft: rgba(70, 181, 196, 0.14);
+  --teal-border: rgba(70, 181, 196, 0.32);
+  --teal-ink: #9be0e7;
 
   /* 5-Tier Velvet Wine Ladder: #0f090b -> #180f13 -> #21141a -> #2c1b23 -> #37222c -> #452b37 */
   --glass-recessed: rgba(24, 15, 19, 0.90);
@@ -643,8 +643,8 @@ html[data-theme="noir-burgundy"] {
   --slot-focus-border: rgba(60, 210, 150, 0.34);
   --slot-retake-bg: rgba(242, 78, 99, 0.16);
   --slot-retake-border: rgba(242, 78, 99, 0.38);
-  --slot-light-bg: rgba(145, 168, 245, 0.14);
-  --slot-light-border: rgba(145, 168, 245, 0.32);
+  --slot-light-bg: rgba(70, 181, 196, 0.14);
+  --slot-light-border: rgba(70, 181, 196, 0.32);
 
   --scrollbar-thumb: rgba(248, 224, 234, 0.20);
   --scrollbar-thumb-hover: rgba(248, 224, 234, 0.34);
@@ -735,10 +735,10 @@ html[data-theme="warm-paper"] {
   --rose-border: rgba(199, 34, 77, 0.28);
   --rose-ink: #861530;
 
-  --teal: #4e5c96;
-  --teal-soft: rgba(78, 92, 150, 0.10);
-  --teal-border: rgba(78, 92, 150, 0.26);
-  --teal-ink: #364170;
+  --teal: #19707b;
+  --teal-soft: rgba(25, 112, 123, 0.10);
+  --teal-border: rgba(25, 112, 123, 0.26);
+  --teal-ink: #14525b;
 
   /* 5-Tier Editorial Parchment: Recessed Sand (#e7e1d3) < Canvas (#f4f1e8) < Pane (#f9f6ef) < Card (#fffefa) < Float (#ffffff) */
   --glass-recessed: rgba(231, 225, 211, 0.88);
@@ -792,8 +792,8 @@ html[data-theme="warm-paper"] {
   --slot-focus-border: rgba(18, 117, 82, 0.28);
   --slot-retake-bg: rgba(199, 34, 77, 0.10);
   --slot-retake-border: rgba(199, 34, 77, 0.28);
-  --slot-light-bg: rgba(78, 92, 150, 0.10);
-  --slot-light-border: rgba(78, 92, 150, 0.26);
+  --slot-light-bg: rgba(25, 112, 123, 0.10);
+  --slot-light-border: rgba(25, 112, 123, 0.26);
 
   --scrollbar-thumb: rgba(46, 38, 28, 0.22);
   --scrollbar-thumb-hover: rgba(46, 38, 28, 0.36);
@@ -883,10 +883,10 @@ html[data-theme="swiss-ash"] {
   --rose-border: rgba(190, 34, 68, 0.26);
   --rose-ink: #85132c;
 
-  --teal: #594a99;
-  --teal-soft: rgba(89, 74, 153, 0.10);
-  --teal-border: rgba(89, 74, 153, 0.25);
-  --teal-ink: #3e3273;
+  --teal: #286d78;
+  --teal-soft: rgba(40, 109, 120, 0.10);
+  --teal-border: rgba(40, 109, 120, 0.25);
+  --teal-ink: #245661;
 
   /* 5-Tier Swiss Print Ladder: Recessed Stone (#e6e7eb) < Canvas (#f3f3f4) < Pane (#f9fafb) < Card (#ffffff) < Float (#ffffff + architectural shadow) */
   --glass-recessed: rgba(230, 231, 235, 0.90);
@@ -940,8 +940,8 @@ html[data-theme="swiss-ash"] {
   --slot-focus-border: rgba(15, 117, 81, 0.26);
   --slot-retake-bg: rgba(190, 34, 68, 0.10);
   --slot-retake-border: rgba(190, 34, 68, 0.26);
-  --slot-light-bg: rgba(89, 74, 153, 0.10);
-  --slot-light-border: rgba(89, 74, 153, 0.25);
+  --slot-light-bg: rgba(40, 109, 120, 0.10);
+  --slot-light-border: rgba(40, 109, 120, 0.25);
 
   --scrollbar-thumb: rgba(20, 20, 26, 0.22);
   --scrollbar-thumb-hover: rgba(20, 20, 26, 0.36);
@@ -1030,10 +1030,10 @@ html[data-theme="custom"][data-scheme="dark"] {
   --rose-border: rgba(240, 104, 125, 0.34);
   --rose-ink: #fca6b4;
 
-  --teal: #b497e8;
-  --teal-soft: rgba(180, 151, 232, 0.13);
-  --teal-border: rgba(180, 151, 232, 0.30);
-  --teal-ink: #ddd0fa;
+  --teal: #4fb3c2;
+  --teal-soft: rgba(79, 179, 194, 0.13);
+  --teal-border: rgba(79, 179, 194, 0.30);
+  --teal-ink: #9be0e7;
 
   --glass-recessed: rgba(10, 10, 13, 0.94);
   --glass-pane: rgba(17, 17, 22, 0.94);
@@ -1086,8 +1086,8 @@ html[data-theme="custom"][data-scheme="dark"] {
   --slot-focus-border: rgba(52, 211, 153, 0.34);
   --slot-retake-bg: rgba(240, 104, 125, 0.15);
   --slot-retake-border: rgba(240, 104, 125, 0.36);
-  --slot-light-bg: rgba(180, 151, 232, 0.14);
-  --slot-light-border: rgba(180, 151, 232, 0.32);
+  --slot-light-bg: rgba(79, 179, 194, 0.14);
+  --slot-light-border: rgba(79, 179, 194, 0.32);
 
   --scrollbar-thumb: rgba(255, 255, 255, 0.20);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.34);
@@ -1173,10 +1173,10 @@ html[data-theme="custom"][data-scheme="light"] {
   --rose-border: rgba(190, 34, 68, 0.26);
   --rose-ink: #85132c;
 
-  --teal: #594a99;
-  --teal-soft: rgba(89, 74, 153, 0.10);
-  --teal-border: rgba(89, 74, 153, 0.25);
-  --teal-ink: #3e3273;
+  --teal: #286d78;
+  --teal-soft: rgba(40, 109, 120, 0.10);
+  --teal-border: rgba(40, 109, 120, 0.25);
+  --teal-ink: #245661;
 
   --glass-recessed: rgba(230, 231, 235, 0.90);
   --glass-pane: rgba(249, 250, 251, 0.94);
@@ -1229,8 +1229,8 @@ html[data-theme="custom"][data-scheme="light"] {
   --slot-focus-border: rgba(15, 117, 81, 0.26);
   --slot-retake-bg: rgba(190, 34, 68, 0.10);
   --slot-retake-border: rgba(190, 34, 68, 0.26);
-  --slot-light-bg: rgba(89, 74, 153, 0.10);
-  --slot-light-border: rgba(89, 74, 153, 0.25);
+  --slot-light-bg: rgba(40, 109, 120, 0.10);
+  --slot-light-border: rgba(40, 109, 120, 0.25);
 
   --scrollbar-thumb: rgba(20, 20, 26, 0.22);
   --scrollbar-thumb-hover: rgba(20, 20, 26, 0.36);

@@ -588,6 +588,11 @@ html[data-effects="minimal"] *::after {
     min-height: 44px;
   }
 
+  .app-shell :is(.timetable-grid, .bkal-week-grid) .slot-block {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
   .app-shell :is(
     input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
     select,
