@@ -5905,9 +5905,6 @@ body[data-app-mode="planner"] .campus-scene[data-glass]:not([hidden]) ~ .app-she
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.timetable-grid, .bkal-week-grid) {
   background: transparent;
   --hairline: var(--glass-border-strong);
-}
-
-.campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.timetable-grid, .bkal-week-grid) {
   --table-head-bg: var(--campus-label);
 }
 
