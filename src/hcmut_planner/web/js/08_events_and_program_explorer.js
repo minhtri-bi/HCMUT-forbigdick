@@ -456,6 +456,13 @@
     });
 
     const [, tuesday, , , friday] = preview.querySelectorAll(".mini-day-col");
+    const syncSampleSummary = () => {
+      const plan = $("samplePlanLabel")?.textContent?.trim() || "Lịch mẫu";
+      const freeDay = $("sampleFreeDay")?.textContent?.trim();
+      const summary = $("sampleTimetableSummary");
+      if (summary) summary.textContent = `${plan}. ${freeDay ? `${freeDay}.` : "Lịch học được phân bổ trong tuần."} Bốn môn học được phân bổ trong tuần.`;
+    };
+    syncSampleSummary();
     $("btnSwapSample").addEventListener("click", () => {
       const tuesdaySlots = [...tuesday.children].slice(1);
       tuesday.append(...[...friday.children].slice(1));
@@ -464,6 +471,7 @@
       friday.classList.toggle("is-day-free", !freeTuesday);
       $("samplePlanLabel").textContent = freeTuesday ? "Lịch mẫu 2" : "Lịch mẫu 1";
       $("sampleFreeDay").textContent = freeTuesday ? "Nghỉ thứ Ba" : "Nghỉ thứ Sáu";
+      syncSampleSummary();
       if (!prefersReducedMotion()) {
         for (const day of [tuesday, friday]) {
           day.animate([{ opacity: 0.55, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }],
@@ -791,7 +799,7 @@
   document.addEventListener("click", (e) => {
     if (!isPointerTrigger(e)) return;
     const hit = e.target?.closest?.(
-      "#btnLandingSubmit, #btnStartScan, #btnScanEnterNow, #btnScanRetry, #btnScanRetryEdge, #btnOpenCatalogLanding, .rail-tab, #quickPresets [data-preset], .plan-card, .slot-block, #btnPrevPlan, #btnNextPlan, .variant-arrow, .variant-label-btn, .credit-chip, .excluded-cat-chip, #btnOpenSettings, #btnThemeToggle, #btnProfile, #btnToggleConflicts, #btnExpandAllConflicts"
+      "#btnLandingSubmit, #btnStartScan, #btnScanEnterNow, #btnScanRetry, #btnScanRetryEdge, #btnStartDemoLanding, #btnOpenCatalogLanding, .rail-tab, #quickPresets [data-preset], .plan-card, .slot-block, #btnPrevPlan, #btnNextPlan, .variant-arrow, .variant-label-btn, .credit-chip, .excluded-cat-chip, #btnOpenSettings, #btnThemeToggle, #btnProfile, #btnToggleConflicts, #btnExpandAllConflicts"
     );
     if (hit && !hit.disabled) {
       sfx()?.playTap();
@@ -1518,6 +1526,46 @@
     ensureCatalogLoaded();
   }
 
+  function resetWorkspaceSelectionForDemo() {
+    state.creditFilter = "ALL";
+    state.clusterQuery = "";
+    if ($("inpClusterSearch")) $("inpClusterSearch").value = "";
+    state.selectedRank = 1;
+    state.pinnedCodes.clear();
+    state.excludedCodes.clear();
+    state.forceIncludeCodes.clear();
+    state.lockedGroups = {};
+    state.blockedSections = [];
+    state.anchorPlanCourses = [];
+    state.anchorMode = "none";
+    resetVariantState();
+    state.gpa.initializedKey = null;
+    state.smartProfileDismissed = false;
+    state.stageView = "calendar";
+    state.lastPlannerView = "calendar";
+    state.mobileTab = "calendar";
+  }
+
+  async function loadLandingDemo() {
+    const btn = $("btnStartDemoLanding");
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    const originalLabel = btn.querySelector("span")?.textContent || "Dùng lịch mẫu";
+    if (btn.querySelector("span")) btn.querySelector("span").textContent = "Đang mở...";
+    try {
+      await apiPost("/api/workspace/load", { source: "demo" });
+      resetWorkspaceSelectionForDemo();
+      await refreshState();
+      applyBkalAutoDefaults(true);
+      showToast("Đã mở lịch mẫu");
+    } catch (err) {
+      showToast(`Không thể mở lịch mẫu: ${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      if (btn.querySelector("span")) btn.querySelector("span").textContent = originalLabel;
+    }
+  }
+
   async function loadSelectedProgramDemo() {
     const programId = $("selCatalogCohort")?.value || "";
     const rawSem = Number($("selCatalogSemester")?.value);
@@ -1548,23 +1596,7 @@
         cohortObj?.cohort || cohortObj?.cohort_year || data?.state?.cohort_year || ""
       );
 
-      state.creditFilter = "ALL";
-      state.clusterQuery = "";
-      if ($("inpClusterSearch")) $("inpClusterSearch").value = "";
-      state.selectedRank = 1;
-      state.pinnedCodes.clear();
-      state.excludedCodes.clear();
-      state.forceIncludeCodes.clear();
-      state.lockedGroups = {};
-      state.blockedSections = [];
-      state.anchorPlanCourses = [];
-      state.anchorMode = "none";
-      resetVariantState();
-      state.gpa.initializedKey = null;
-      state.smartProfileDismissed = false;
-      state.stageView = "calendar";
-      state.lastPlannerView = "calendar";
-      state.mobileTab = "calendar";
+      resetWorkspaceSelectionForDemo();
 
       closeModal($("programCatalogModal"), false);
 
@@ -1615,6 +1647,7 @@
     if (!landingCard?.classList.contains("is-expanded")) setLandingAuthExpanded(true);
   });
 
+  $("btnStartDemoLanding")?.addEventListener("click", loadLandingDemo);
   $("btnOpenCatalogLanding")?.addEventListener("click", (e) => {
     openProgramCatalogModal(e.currentTarget);
   });

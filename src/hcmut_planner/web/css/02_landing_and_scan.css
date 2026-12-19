@@ -743,12 +743,13 @@
   max-width: 1200px;
   margin: auto;
   display: grid;
-  grid-template-columns: minmax(0, 1.28fr) minmax(0, 0.84fr);
+  grid-template-columns: minmax(0, 1fr);
   grid-template-areas:
-    "head auth"
-    "showcase auth"
-    "palette palette"
-    "bento bento";
+    "head"
+    "showcase"
+    "auth"
+    "palette"
+    "bento";
   column-gap: 40px;
   row-gap: 16px;
   align-items: start;

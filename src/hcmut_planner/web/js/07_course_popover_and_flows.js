@@ -166,15 +166,12 @@
           if (!row || row.disabled) return;
           const nextGrp = row.dataset.lockGroup || "";
           if (!nextGrp) return;
-          captureEditStabilityAnchor({ excludeCodes: [slot.code] });
-          state.lockedGroups[slot.code] = nextGrp;
-          state.excludedCodes.delete(slot.code);
-          sfx()?.playPop("in");
-          closeCoursePopover();
-          resetVariantState();
-          renderPinChips();
-          showToast(`Đã đổi ${slot.code} → ${nextGrp}`);
-          runSolve();
+          if (curPlan !== getSelectedPlan()) {
+            closeCoursePopover(true);
+            showToast("Phương án đã đổi. Hãy chọn lại môn.");
+            return;
+          }
+          planRepair.choose(slot.code, slot.group, anchorEl, nextGrp);
         });
       } else {
         secWrap.hidden = true;
@@ -655,10 +652,15 @@
       }).join("");
     }
 
-    function choose(code, group, origin) {
+    function choose(code, group, origin, targetGroup = "") {
       const ctx = sync(getSelectedPlan());
       if (!ctx) return;
-      groupList(open(ctx, code, origin, "Chọn nhóm để xem thử"), alternatives(code, group));
+      const v = open(ctx, code, origin, "Chọn nhóm để xem thử");
+      if (targetGroup) {
+        preview(v, targetGroup);
+        return;
+      }
+      groupList(v, alternatives(code, group));
     }
 
     function rescue(code, origin) {

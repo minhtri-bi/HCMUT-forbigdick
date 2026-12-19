@@ -337,20 +337,20 @@
     const dismissed = readDismissedUpdateIds();
     const undismissed = recent.filter((item) => item && item.id && !dismissed.has(String(item.id)));
 
-    // 1. Landing Stack (up to 2 rows + expandable extra)
+    // 1. Landing Stack (latest row + expandable extras)
     const landingBar = $("landingUpdatesBar");
     if (landingBar) {
       if (!undismissed.length) {
         landingBar.hidden = true;
         landingBar.innerHTML = "";
       } else {
-        const buildRow = (entry) => {
+        const buildRow = (entry, compact = false) => {
           const rel = formatRelativeUpdateTimeVi(entry.deployed_at, serverTime);
           const tmBtn = entry.updates_tm_script
             ? `<a class="update-tm-btn" href="/static/bkplan-dkmh-highlighter.user.js" target="_blank" rel="noopener noreferrer">Cập nhật trợ lý</a>`
             : "";
           return `
-            <div class="update-banner-row" data-update-id="${escapeHtml(entry.id)}">
+            <div class="update-banner-row${compact ? " is-compact" : ""}" data-update-id="${escapeHtml(entry.id)}">
               <span class="update-time-pill num">${escapeHtml(rel)}</span>
               <span class="update-banner-text">${escapeHtml(entry.title || "Cập nhật mới")}</span>
               <div class="update-banner-actions">
@@ -360,16 +360,17 @@
               </div>
             </div>`;
         };
-        const topTwo = undismissed.slice(0, 2);
-        const extra = undismissed.slice(2);
+        const latest = undismissed[0];
+        const extra = undismissed.slice(1);
         const extraHtml = extra.length
-          ? `<div class="updates-stack-extra" id="landingUpdatesExtra" hidden>${extra.map(buildRow).join("")}</div>
+          ? `<div class="updates-stack-extra" id="landingUpdatesExtra" hidden>${extra.map((entry) => buildRow(entry)).join("")}</div>
              <button type="button" class="updates-more-btn" id="btnLandingUpdatesMore" aria-expanded="false">+${extra.length} lần cập nhật khác hôm nay ▾</button>`
           : "";
-        landingBar.innerHTML = `${topTwo.map(buildRow).join("")}${extraHtml}`;
+        landingBar.innerHTML = `${buildRow(latest, true)}${extraHtml}`;
         landingBar.hidden = false;
       }
     }
+
 
     // 2. Workspace Topbar Pill + Popover (stays accessible for full 24h window)
     const anchor = $("updatesAnchor");

@@ -436,7 +436,7 @@
     if ($("loginModalLead")) {
       $("loginModalLead").textContent = cloudMode
         ? "Chỉ đọc 100% · RAM cô lập 30p · Không lưu mật khẩu"
-        : "Chỉ đọc 100% · Chạy cục bộ · Không lưu mật khẩu";
+        : "Chỉ đọc 100% · Phiên tạm thời · Không lưu mật khẩu";
     }
     if ($("sessionLiveDot")) {
       $("sessionLiveDot").hidden = !(Boolean(state.hasMybkSession) && !demoMode);
@@ -470,7 +470,7 @@
         ? "Nạp file workspace.json từ máy bạn để xem lịch."
         : cloudMode
           ? "Phiên RAM cô lập · Tự xóa sau 30 phút không hoạt động."
-          : "Chạy cục bộ 100% chỉ đọc trên máy bạn · Không lưu mật khẩu.";
+          : "Phiên tạm thời · Chỉ đọc dữ liệu MyBK · Không lưu mật khẩu.";
     }
     syncAuthSubmitLabels();
   }
@@ -517,16 +517,15 @@
 
   function applyMobileState() {
     document.body.dataset.mobileTab = state.mobileTab;
+    const secondary = /^(roadmap|excluded|gpa|bkalendar)$/.test(state.mobileTab);
     document.querySelectorAll(".mobile-nav-btn").forEach((b) => {
-      const on = b.dataset.mobileTab === state.mobileTab;
-      b.classList.toggle("is-active", on);
-      if (on) b.setAttribute("aria-current", "page");
-      else b.removeAttribute("aria-current");
+      const on = b.dataset.mobileTab === state.mobileTab || (secondary && b.id === "btnMobileMore") || (b.id === "btnOpenRoadmapMobile" && state.mobileTab === "roadmap") || (b.classList.contains("mobile-excluded-btn") && state.mobileTab === "excluded");
+      b.classList.toggle("is-active", on); if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
     });
-
     updateFilterSummary();
     applyDeploymentModeUi();
   }
+
 
   const RUBRIC_PILLAR_META = [
     { id: "progress", shortLabel: "1. Tiến độ & ĐK TN" },

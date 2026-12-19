@@ -16,6 +16,11 @@ html[data-campus-light] body {
   background-color: var(--campus-canvas);
   background-image: var(--campus-mesh);
 }
+/* The timetable stays calmer than the landing proof; the campus scene carries identity. */
+html body:not(.is-landing) {
+  background-image: none;
+}
+
 
 html[data-campus-light] .app-shell {
   color: var(--campus-ink);
@@ -248,12 +253,12 @@ body[data-app-mode="planner"] .campus-scene[data-glass]:not([hidden]) ~ .app-she
 
 @media (min-width: 769px) {
   .campus-scene[data-glass]:not([hidden]) ~ .app-shell .calendar-card {
-    background: transparent;
+    background: var(--surface-calm);
   }
 }
 
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.bkal-week-grid-wrap, .timetable-grid, .bkal-week-grid) {
-  background: transparent;
+  background: var(--table-bg);
   --hairline: var(--glass-border-strong);
 }
 

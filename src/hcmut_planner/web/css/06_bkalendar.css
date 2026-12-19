@@ -97,9 +97,18 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
 
 .bkal-studio-grid {
   display: grid;
-  grid-template-columns: minmax(310px, 380px) minmax(0, 1fr);
+  grid-template-areas: "preview config";
+  grid-template-columns: minmax(0, 1fr) minmax(310px, 380px);
   gap: 12px;
   align-items: start;
+}
+
+.bkal-config-pane {
+  grid-area: config;
+}
+
+.bkal-preview-pane {
+  grid-area: preview;
 }
 
 .bkal-pane {
@@ -496,5 +505,11 @@ details.bkal-err-details .mono {
   .bkal-unified-header .bkal-source-tabs {
     width: 100%;
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .bkal-studio-grid {
+    grid-template-areas:
+      "preview"
+      "config";
+    grid-template-columns: minmax(0, 1fr);
   }
 }

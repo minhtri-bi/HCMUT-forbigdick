@@ -5891,7 +5891,7 @@
     if ($("loginModalLead")) {
       $("loginModalLead").textContent = cloudMode
         ? "Chỉ đọc 100% · RAM cô lập 30p · Không lưu mật khẩu"
-        : "Chỉ đọc 100% · Chạy cục bộ · Không lưu mật khẩu";
+        : "Chỉ đọc 100% · Phiên tạm thời · Không lưu mật khẩu";
     }
     if ($("sessionLiveDot")) {
       $("sessionLiveDot").hidden = !(Boolean(state.hasMybkSession) && !demoMode);
@@ -5925,7 +5925,7 @@
         ? "Nạp file workspace.json từ máy bạn để xem lịch."
         : cloudMode
           ? "Phiên RAM cô lập · Tự xóa sau 30 phút không hoạt động."
-          : "Chạy cục bộ 100% chỉ đọc trên máy bạn · Không lưu mật khẩu.";
+          : "Phiên tạm thời · Chỉ đọc dữ liệu MyBK · Không lưu mật khẩu.";
     }
     syncAuthSubmitLabels();
   }
@@ -5972,16 +5972,15 @@
 
   function applyMobileState() {
     document.body.dataset.mobileTab = state.mobileTab;
+    const secondary = /^(roadmap|excluded|gpa|bkalendar)$/.test(state.mobileTab);
     document.querySelectorAll(".mobile-nav-btn").forEach((b) => {
-      const on = b.dataset.mobileTab === state.mobileTab;
-      b.classList.toggle("is-active", on);
-      if (on) b.setAttribute("aria-current", "page");
-      else b.removeAttribute("aria-current");
+      const on = b.dataset.mobileTab === state.mobileTab || (secondary && b.id === "btnMobileMore") || (b.id === "btnOpenRoadmapMobile" && state.mobileTab === "roadmap") || (b.classList.contains("mobile-excluded-btn") && state.mobileTab === "excluded");
+      b.classList.toggle("is-active", on); if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
     });
-
     updateFilterSummary();
     applyDeploymentModeUi();
   }
+
 
   const RUBRIC_PILLAR_META = [
     { id: "progress", shortLabel: "1. Tiến độ & ĐK TN" },
@@ -9190,6 +9189,16 @@
         ...keepItems.map((item) => renderStepRow(item, true)),
       ].join("");
     }
+    // Keep the actionable checklist and progress content ahead of helper/tooling details.
+    const stepsTable = $("stepsTableBody");
+    const stepsCard = typeof stepsTable?.closest === "function"
+      ? stepsTable.closest(".steps-studio-card")
+      : null;
+    const statusStrip = typeof stepsCard?.querySelector === "function"
+      ? stepsCard.querySelector(".steps-status-strip")
+      : null;
+    if (stepsCard && statusStrip) stepsCard.append(statusStrip);
+
 
     $("stepsTableBody").onchange = (e) => {
       const cb = e.target.closest("[data-step-key]");
@@ -13313,15 +13322,12 @@
           if (!row || row.disabled) return;
           const nextGrp = row.dataset.lockGroup || "";
           if (!nextGrp) return;
-          captureEditStabilityAnchor({ excludeCodes: [slot.code] });
-          state.lockedGroups[slot.code] = nextGrp;
-          state.excludedCodes.delete(slot.code);
-          sfx()?.playPop("in");
-          closeCoursePopover();
-          resetVariantState();
-          renderPinChips();
-          showToast(`Đã đổi ${slot.code} → ${nextGrp}`);
-          runSolve();
+          if (curPlan !== getSelectedPlan()) {
+            closeCoursePopover(true);
+            showToast("Phương án đã đổi. Hãy chọn lại môn.");
+            return;
+          }
+          planRepair.choose(slot.code, slot.group, anchorEl, nextGrp);
         });
       } else {
         secWrap.hidden = true;
@@ -13802,10 +13808,15 @@
       }).join("");
     }
 
-    function choose(code, group, origin) {
+    function choose(code, group, origin, targetGroup = "") {
       const ctx = sync(getSelectedPlan());
       if (!ctx) return;
-      groupList(open(ctx, code, origin, "Chọn nhóm để xem thử"), alternatives(code, group));
+      const v = open(ctx, code, origin, "Chọn nhóm để xem thử");
+      if (targetGroup) {
+        preview(v, targetGroup);
+        return;
+      }
+      groupList(v, alternatives(code, group));
     }
 
     function rescue(code, origin) {
@@ -15484,6 +15495,13 @@
     });
 
     const [, tuesday, , , friday] = preview.querySelectorAll(".mini-day-col");
+    const syncSampleSummary = () => {
+      const plan = $("samplePlanLabel")?.textContent?.trim() || "Lịch mẫu";
+      const freeDay = $("sampleFreeDay")?.textContent?.trim();
+      const summary = $("sampleTimetableSummary");
+      if (summary) summary.textContent = `${plan}. ${freeDay ? `${freeDay}.` : "Lịch học được phân bổ trong tuần."} Bốn môn học được phân bổ trong tuần.`;
+    };
+    syncSampleSummary();
     $("btnSwapSample").addEventListener("click", () => {
       const tuesdaySlots = [...tuesday.children].slice(1);
       tuesday.append(...[...friday.children].slice(1));
@@ -15492,6 +15510,7 @@
       friday.classList.toggle("is-day-free", !freeTuesday);
       $("samplePlanLabel").textContent = freeTuesday ? "Lịch mẫu 2" : "Lịch mẫu 1";
       $("sampleFreeDay").textContent = freeTuesday ? "Nghỉ thứ Ba" : "Nghỉ thứ Sáu";
+      syncSampleSummary();
       if (!prefersReducedMotion()) {
         for (const day of [tuesday, friday]) {
           day.animate([{ opacity: 0.55, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }],
@@ -15819,7 +15838,7 @@
   document.addEventListener("click", (e) => {
     if (!isPointerTrigger(e)) return;
     const hit = e.target?.closest?.(
-      "#btnLandingSubmit, #btnStartScan, #btnScanEnterNow, #btnScanRetry, #btnScanRetryEdge, #btnOpenCatalogLanding, .rail-tab, #quickPresets [data-preset], .plan-card, .slot-block, #btnPrevPlan, #btnNextPlan, .variant-arrow, .variant-label-btn, .credit-chip, .excluded-cat-chip, #btnOpenSettings, #btnThemeToggle, #btnProfile, #btnToggleConflicts, #btnExpandAllConflicts"
+      "#btnLandingSubmit, #btnStartScan, #btnScanEnterNow, #btnScanRetry, #btnScanRetryEdge, #btnStartDemoLanding, #btnOpenCatalogLanding, .rail-tab, #quickPresets [data-preset], .plan-card, .slot-block, #btnPrevPlan, #btnNextPlan, .variant-arrow, .variant-label-btn, .credit-chip, .excluded-cat-chip, #btnOpenSettings, #btnThemeToggle, #btnProfile, #btnToggleConflicts, #btnExpandAllConflicts"
     );
     if (hit && !hit.disabled) {
       sfx()?.playTap();
@@ -16546,6 +16565,46 @@
     ensureCatalogLoaded();
   }
 
+  function resetWorkspaceSelectionForDemo() {
+    state.creditFilter = "ALL";
+    state.clusterQuery = "";
+    if ($("inpClusterSearch")) $("inpClusterSearch").value = "";
+    state.selectedRank = 1;
+    state.pinnedCodes.clear();
+    state.excludedCodes.clear();
+    state.forceIncludeCodes.clear();
+    state.lockedGroups = {};
+    state.blockedSections = [];
+    state.anchorPlanCourses = [];
+    state.anchorMode = "none";
+    resetVariantState();
+    state.gpa.initializedKey = null;
+    state.smartProfileDismissed = false;
+    state.stageView = "calendar";
+    state.lastPlannerView = "calendar";
+    state.mobileTab = "calendar";
+  }
+
+  async function loadLandingDemo() {
+    const btn = $("btnStartDemoLanding");
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    const originalLabel = btn.querySelector("span")?.textContent || "Dùng lịch mẫu";
+    if (btn.querySelector("span")) btn.querySelector("span").textContent = "Đang mở...";
+    try {
+      await apiPost("/api/workspace/load", { source: "demo" });
+      resetWorkspaceSelectionForDemo();
+      await refreshState();
+      applyBkalAutoDefaults(true);
+      showToast("Đã mở lịch mẫu");
+    } catch (err) {
+      showToast(`Không thể mở lịch mẫu: ${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      if (btn.querySelector("span")) btn.querySelector("span").textContent = originalLabel;
+    }
+  }
+
   async function loadSelectedProgramDemo() {
     const programId = $("selCatalogCohort")?.value || "";
     const rawSem = Number($("selCatalogSemester")?.value);
@@ -16576,23 +16635,7 @@
         cohortObj?.cohort || cohortObj?.cohort_year || data?.state?.cohort_year || ""
       );
 
-      state.creditFilter = "ALL";
-      state.clusterQuery = "";
-      if ($("inpClusterSearch")) $("inpClusterSearch").value = "";
-      state.selectedRank = 1;
-      state.pinnedCodes.clear();
-      state.excludedCodes.clear();
-      state.forceIncludeCodes.clear();
-      state.lockedGroups = {};
-      state.blockedSections = [];
-      state.anchorPlanCourses = [];
-      state.anchorMode = "none";
-      resetVariantState();
-      state.gpa.initializedKey = null;
-      state.smartProfileDismissed = false;
-      state.stageView = "calendar";
-      state.lastPlannerView = "calendar";
-      state.mobileTab = "calendar";
+      resetWorkspaceSelectionForDemo();
 
       closeModal($("programCatalogModal"), false);
 
@@ -16643,6 +16686,7 @@
     if (!landingCard?.classList.contains("is-expanded")) setLandingAuthExpanded(true);
   });
 
+  $("btnStartDemoLanding")?.addEventListener("click", loadLandingDemo);
   $("btnOpenCatalogLanding")?.addEventListener("click", (e) => {
     openProgramCatalogModal(e.currentTarget);
   });
@@ -28842,20 +28886,20 @@
     const dismissed = readDismissedUpdateIds();
     const undismissed = recent.filter((item) => item && item.id && !dismissed.has(String(item.id)));
 
-    // 1. Landing Stack (up to 2 rows + expandable extra)
+    // 1. Landing Stack (latest row + expandable extras)
     const landingBar = $("landingUpdatesBar");
     if (landingBar) {
       if (!undismissed.length) {
         landingBar.hidden = true;
         landingBar.innerHTML = "";
       } else {
-        const buildRow = (entry) => {
+        const buildRow = (entry, compact = false) => {
           const rel = formatRelativeUpdateTimeVi(entry.deployed_at, serverTime);
           const tmBtn = entry.updates_tm_script
             ? `<a class="update-tm-btn" href="/static/bkplan-dkmh-highlighter.user.js" target="_blank" rel="noopener noreferrer">Cập nhật trợ lý</a>`
             : "";
           return `
-            <div class="update-banner-row" data-update-id="${escapeHtml(entry.id)}">
+            <div class="update-banner-row${compact ? " is-compact" : ""}" data-update-id="${escapeHtml(entry.id)}">
               <span class="update-time-pill num">${escapeHtml(rel)}</span>
               <span class="update-banner-text">${escapeHtml(entry.title || "Cập nhật mới")}</span>
               <div class="update-banner-actions">
@@ -28865,16 +28909,17 @@
               </div>
             </div>`;
         };
-        const topTwo = undismissed.slice(0, 2);
-        const extra = undismissed.slice(2);
+        const latest = undismissed[0];
+        const extra = undismissed.slice(1);
         const extraHtml = extra.length
-          ? `<div class="updates-stack-extra" id="landingUpdatesExtra" hidden>${extra.map(buildRow).join("")}</div>
+          ? `<div class="updates-stack-extra" id="landingUpdatesExtra" hidden>${extra.map((entry) => buildRow(entry)).join("")}</div>
              <button type="button" class="updates-more-btn" id="btnLandingUpdatesMore" aria-expanded="false">+${extra.length} lần cập nhật khác hôm nay ▾</button>`
           : "";
-        landingBar.innerHTML = `${topTwo.map(buildRow).join("")}${extraHtml}`;
+        landingBar.innerHTML = `${buildRow(latest, true)}${extraHtml}`;
         landingBar.hidden = false;
       }
     }
+
 
     // 2. Workspace Topbar Pill + Popover (stays accessible for full 24h window)
     const anchor = $("updatesAnchor");

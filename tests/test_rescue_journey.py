@@ -220,6 +220,37 @@ def test_playwright_what_if_drag_cancel_then_keyboard_apply(planner) -> None:
     }
 
 
+def test_playwright_group_row_opens_repair_before_mutating(planner) -> None:
+    page, state, url = planner
+    base, before, after = _solve(state, "L")
+    previews: list[Response] = []
+
+    page.on(
+        "response",
+        lambda response: previews.append(response) if response.url == url + REPAIR else None,
+    )
+    page.goto(url)
+    _check_grid(page, before)
+
+    page.locator(f'#timetableGrid .slot-block[data-course-code="{SOURCE}"]').click()
+    row = page.locator("#cpSectionsList [data-lock-group]").filter(has_text=after[SOURCE].label)
+    expect(row).to_be_visible()
+    with page.expect_response(url + REPAIR) as preview:
+        row.click()
+
+    assert preview.value.request.post_data_json == {
+        "rank": base["rank"],
+        "selection_id": base["selection_id"],
+        "code": SOURCE,
+        "target_group": after[SOURCE].label,
+        "protected_codes": [],
+    }
+    _check_preview(page, before, after)
+    _check_grid(page, before)
+    assert previews
+    assert not page.locator("#repairDialog [data-repair-apply]").is_hidden()
+
+
 def test_playwright_radar_seat_loss_offers_repair_without_applying(planner) -> None:
     page, state, url = planner
     base, before, after = _solve(state, "VP")

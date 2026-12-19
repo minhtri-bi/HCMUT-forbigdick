@@ -56,6 +56,9 @@ _TM_STYLE_TEXT_RE = re.compile(r"style\.textContent\s*=\s*`([\s\S]*?)`;")
 WEB_CSS_PARTIALS: tuple[str, ...] = (
     "00_tokens.css",
     "01_base_and_shell.css",
+    "01_basecomponents_a_popovers.css",
+    "01_basecomponents_b_controls.css",
+    "01_basecomponents_c_updates.css",
     "01_campus_scene.css",
     "02_landing_and_scan.css",
     "03_planner_and_timetable.css",

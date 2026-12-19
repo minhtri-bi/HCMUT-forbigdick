@@ -1,5 +1,48 @@
 [
   {
+    "id": "2026-12-19-gon-cap-nhat-va-ro-trang-tha",
+    "deployed_at": "2026-12-19T11:31:10+07:00",
+    "title": "Gọn cập nhật và rõ trạng thái mobile",
+    "bullets": [
+      "Trang tài liệu: xếp lại hàng điều khiển ở màn hình 390px để nút quay lại và giao diện không chồng lên nhau.",
+      "Landing và điều hướng mobile: thu gọn feed cập nhật trong first fold và đánh dấu rõ Công cụ khi mở Lộ trình, GPA, BKalendar hoặc Môn bị loại."
+    ],
+    "updates_tm_script": false
+  },
+  {
+    "id": "2026-12-19-gon-lich-mau-va-an-toan-doi",
+    "deployed_at": "2026-12-19T11:00:19+07:00",
+    "title": "Gọn lịch mẫu và an toàn đổi nhóm",
+    "bullets": [
+      "Trang mở đầu: thêm nút Dùng lịch mẫu mở thẳng workspace, đưa bảng lịch mẫu lên trước phần Đồng bộ MyBK để sinh viên xem giá trị trước khi đăng nhập.",
+      "Lịch tuần: gom Radar, Chia sẻ, Lưu PNG, Lộ trình và Môn bị loại vào Công cụ trên mobile; đổi nhóm lớp luôn mở so sánh trước khi áp dụng."
+    ],
+    "updates_tm_script": false
+  },
+  {
+    "id": "2026-12-19-doi-nhom-an-toan-lich-mau-ro",
+    "deployed_at": "2026-12-19T10:22:21+07:00",
+    "title": "Đổi nhóm an toàn, lịch mẫu rõ hơn trên mọi màn hình",
+    "bullets": [
+      "Xếp lịch: mở bản so sánh trước khi đổi nhóm để sinh viên xem nhóm liên quan, ngày học và điểm lịch rồi mới xác nhận.",
+      "Xếp lịch di động và BKalendar: gom thao tác phụ dưới Công cụ, tăng vùng chạm tối thiểu 44px và đưa bản xem trước lên trước phần cấu hình.",
+      "Trang chủ: thêm nút Dùng lịch mẫu mở thẳng workspace demo và giữ Chọn ngành để thử cho luồng danh mục, nên CTA production/local có cùng hành vi."
+    ],
+    "updates_tm_script": false
+  },
+  {
+    "id": "2026-12-19-lich-mau-ro-hon-doi-nhom-an",
+    "deployed_at": "2026-12-19T03:40:22+07:00",
+    "title": "Lịch mẫu rõ hơn, đổi nhóm an toàn hơn",
+    "bullets": [
+      "Trang chủ: đưa lịch mẫu lên trước phần Đồng bộ MyBK, thêm mô tả lịch mẫu cho trình đọc màn hình và đổi CTA thành Chọn ngành để thử đúng với luồng danh mục.",
+      "Xếp lịch trên di động: giữ + Thêm khối và Công cụ cạnh lịch, gom Radar, Chia sẻ, PNG, Lộ trình và Môn bị loại vào menu phụ.",
+      "Xếp lịch: mọi lựa chọn đổi nhóm đi qua phương án so sánh trước khi áp dụng, tránh thay đổi lịch ngoài ý muốn.",
+      "Trợ lý ĐKMH: đưa checklist thao tác lên trước dải trạng thái và chi tiết hỗ trợ để sinh viên bám đúng thứ tự đăng ký."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-18-landing-ro-trong-tam-mo-form",
     "deployed_at": "2026-12-18T02:12:07+07:00",
     "title": "Landing rõ trọng tâm, mở form MyBK khi cần",

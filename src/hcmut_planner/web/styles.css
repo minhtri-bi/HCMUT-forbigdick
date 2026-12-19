@@ -41,6 +41,11 @@
   --dur-exit: 135ms;
   --press-scale-btn: 0.96;
   --press-scale-card: 0.985;
+  /* Four-tier surface model: dense reading surfaces stay stable and explicit. */
+  --surface-canvas: var(--canvas);
+  --surface-recessed: var(--glass-recessed);
+  --surface-panel: var(--glass-pane);
+  --surface-raised: var(--surface-float);
   --frost-panel: var(--card-bg);
   --frost-float: var(--surface-float);
   --frost-filter: none;
@@ -1514,7 +1519,7 @@ body.is-scanning .topbar {
 
 .topbar::before,
 .filter-bar::before {
-  background: linear-gradient(115deg, var(--specular-rim-soft), transparent 38%), var(--frost-panel);
+  background: var(--frost-panel);
   -webkit-backdrop-filter: var(--frost-filter);
   backdrop-filter: var(--frost-filter);
   border-color: var(--glass-border-strong);
@@ -4208,6 +4213,7 @@ select:focus {
   gap: 6px;
 }
 
+
 .update-banner-row,
 .ws-updates-bar {
   display: flex;
@@ -5650,6 +5656,11 @@ html[data-campus-light] body {
   background-color: var(--campus-canvas);
   background-image: var(--campus-mesh);
 }
+/* The timetable stays calmer than the landing proof; the campus scene carries identity. */
+html body:not(.is-landing) {
+  background-image: none;
+}
+
 
 html[data-campus-light] .app-shell {
   color: var(--campus-ink);
@@ -5882,12 +5893,12 @@ body[data-app-mode="planner"] .campus-scene[data-glass]:not([hidden]) ~ .app-she
 
 @media (min-width: 769px) {
   .campus-scene[data-glass]:not([hidden]) ~ .app-shell .calendar-card {
-    background: transparent;
+    background: var(--surface-calm);
   }
 }
 
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.bkal-week-grid-wrap, .timetable-grid, .bkal-week-grid) {
-  background: transparent;
+  background: var(--table-bg);
   --hairline: var(--glass-border-strong);
 }
 
@@ -6718,12 +6729,13 @@ button.brand {
   max-width: 1200px;
   margin: auto;
   display: grid;
-  grid-template-columns: minmax(0, 1.28fr) minmax(0, 0.84fr);
+  grid-template-columns: minmax(0, 1fr);
   grid-template-areas:
-    "head auth"
-    "showcase auth"
-    "palette palette"
-    "bento bento";
+    "head"
+    "showcase"
+    "auth"
+    "palette"
+    "bento";
   column-gap: 40px;
   row-gap: 16px;
   align-items: start;
@@ -17923,9 +17935,18 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
 
 .bkal-studio-grid {
   display: grid;
-  grid-template-columns: minmax(310px, 380px) minmax(0, 1fr);
+  grid-template-areas: "preview config";
+  grid-template-columns: minmax(0, 1fr) minmax(310px, 380px);
   gap: 12px;
   align-items: start;
+}
+
+.bkal-config-pane {
+  grid-area: config;
+}
+
+.bkal-preview-pane {
+  grid-area: preview;
 }
 
 .bkal-pane {
@@ -18322,6 +18343,12 @@ details.bkal-err-details .mono {
   .bkal-unified-header .bkal-source-tabs {
     width: 100%;
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .bkal-studio-grid {
+    grid-template-areas:
+      "preview"
+      "config";
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -23073,8 +23100,8 @@ body.is-roadmap-mode .roadmap-blocks-grid {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
       "head"
-      "auth"
       "showcase"
+      "auth"
       "palette"
       "bento";
     row-gap: 16px;
@@ -23929,7 +23956,7 @@ body.is-roadmap-mode .roadmap-blocks-grid {
   }
 
   .mobile-nav-btn.is-active,
-  body:is([data-mobile-tab="gpa"], [data-mobile-tab="bkalendar"]) #btnMobileMore {
+  body:is([data-mobile-tab="gpa"], [data-mobile-tab="bkalendar"], [data-mobile-tab="roadmap"], [data-mobile-tab="excluded"]) #btnMobileMore {
     color: var(--accent-ink);
     font-weight: 700;
   }
@@ -23978,7 +24005,7 @@ body.is-roadmap-mode .roadmap-blocks-grid {
     }
 
     #mobileMore { display: contents; }
-    #btnMobileMore, .mobile-bottom-nav::before { display: none; }
+    #btnMobileMore, .mobile-bottom-nav::before, .mobile-tools-trigger { display: none; }
 
     #mobileMore .mobile-nav-btn {
       display: grid;
@@ -24357,6 +24384,10 @@ body.is-roadmap-mode .roadmap-blocks-grid {
 
 /* Theme surfaces and component overrides are fully tokenized on :root and html[data-theme="..."] */
 
+.updates-stack-extra[hidden] {
+  display: none;
+}
+
 @media (max-width: 768px) {
   .updates-stack-bar {
     max-width: 100%;
@@ -24369,10 +24400,27 @@ body.is-roadmap-mode .roadmap-blocks-grid {
     gap: 6px;
   }
 
+  .updates-stack-bar .update-banner-row.is-compact {
+    flex-wrap: nowrap;
+    min-height: 34px;
+    padding: 5px 8px 5px 10px;
+    gap: 5px;
+  }
+
+  .updates-stack-bar .update-banner-row.is-compact .update-banner-text {
+    white-space: nowrap;
+    flex: 1 1 auto;
+  }
+
+  .updates-stack-bar .update-banner-row.is-compact .update-tm-btn {
+    display: none;
+  }
+
   .update-banner-text {
     white-space: normal;
     flex: 1 1 180px;
   }
+
 
   .ws-updates-bar {
     display: grid;
@@ -24524,6 +24572,12 @@ body.is-roadmap-mode .roadmap-blocks-grid {
     gap: 4px;
     padding: 0 0 6px;
   }
+  .calendar-mobile-quickbar .mobile-tools-trigger {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+    font-weight: 700;
+  }
 
   .calendar-foot-bar {
     padding: 8px 10px;
@@ -24595,8 +24649,8 @@ body.is-roadmap-mode .roadmap-blocks-grid {
 
   .calendar-mobile-quickbar > .btn {
     min-width: 0;
-    min-height: 28px;
-    padding: 2px 4px;
+    min-height: 44px;
+    padding: 4px 6px;
     line-height: 1.3;
   }
 }
@@ -24606,8 +24660,8 @@ body.is-roadmap-mode .roadmap-blocks-grid {
   body:not(.is-landing, .is-scanning) .topbar-actions > .popover-anchor > button,
   .ws-updates-bar .update-banner-actions > *,
   .stage-bar-left :is(.pill-btn, .variant-arrow, .variant-label-btn) {
-    min-width: 28px;
-    min-height: 28px;
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 
@@ -24943,7 +24997,7 @@ html[data-effects="minimal"] *::after {
   }
 
   .scan-orbit-ring-outer {
-    animation: scanOrbitClockwise 2.4s linear infinite !important;
+    animation: none !important;
   }
 
   .drawer-status-dot,
@@ -25356,43 +25410,53 @@ html[data-effects="minimal"] *::after {
 }
 
 @media (pointer: coarse) {
-  .inline-help-btn {
-    width: 28px;
-    height: 28px;
-    min-width: 28px;
-    min-height: 28px;
+  /* Preserve compact visual labels while giving every app control a coarse-pointer target. */
+  .app-shell :is(
+    a,
+    button:not(.slot-block),
+    [role="button"],
+    summary
+  ) {
+    min-width: 44px;
+    min-height: 44px;
   }
 
-  .plan-compare-btn,
-  .update-detail-link,
-  .gpa-next-delta-chip.is-actionable,
-  .gpa-weight-preset,
-  .gpa-axis-mark.is-btn,
-  .gpa-scale-summary,
-  .inline-help-more,
-  .smart-why-btn,
-  .share-select-toggle {
-    min-height: 28px;
+  .app-shell :is(
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+    select,
+    textarea
+  ) {
+    min-height: 44px;
   }
 
-  .settings-sfx-slider {
-    height: 28px;
+  .app-shell .inline-help-btn {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
   }
 
-  .step-check,
-  .rm-ms-check,
-  .gpa-course-include,
-  .gpa-retake-check,
-  .share-course-check {
-    width: 28px;
-    height: 28px;
-    min-width: 28px;
-    min-height: 28px;
+  .app-shell .step-check,
+  .app-shell .rm-ms-check,
+  .app-shell .gpa-course-include,
+  .app-shell .gpa-retake-check,
+  .app-shell .share-course-check {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
   }
 
-  .rm-ms-leading {
-    width: 28px;
-    height: 28px;
+  html body .app-shell .topbar-actions > :is(button, a),
+  html body .app-shell .topbar-actions > .popover-anchor > button,
+  html body .app-shell .topbar-actions > #btnOpenLogin {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .app-shell .rm-ms-leading {
+    width: 44px;
+    height: 44px;
   }
 }
 

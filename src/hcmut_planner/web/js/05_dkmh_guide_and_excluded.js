@@ -452,6 +452,16 @@
         ...keepItems.map((item) => renderStepRow(item, true)),
       ].join("");
     }
+    // Keep the actionable checklist and progress content ahead of helper/tooling details.
+    const stepsTable = $("stepsTableBody");
+    const stepsCard = typeof stepsTable?.closest === "function"
+      ? stepsTable.closest(".steps-studio-card")
+      : null;
+    const statusStrip = typeof stepsCard?.querySelector === "function"
+      ? stepsCard.querySelector(".steps-status-strip")
+      : null;
+    if (stepsCard && statusStrip) stepsCard.append(statusStrip);
+
 
     $("stepsTableBody").onchange = (e) => {
       const cb = e.target.closest("[data-step-key]");

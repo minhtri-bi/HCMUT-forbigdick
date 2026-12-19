@@ -144,7 +144,7 @@
       if (meta) meta.setAttribute("content", info[1]);
     })();
   </script>
-  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261217landing">
+  <link id="appStylesheet" rel="stylesheet" href="/static/styles.css?v=20261218redesign">
 </head>
 <body>
   <noscript id="noscriptFallback">
@@ -1166,12 +1166,18 @@
             So sánh lịch học, dự tính GPA và đồng bộ với Google Calendar.
           </p>
           <div class="landing-actions">
-            <button type="button" class="btn btn-primary landing-catalog-btn" id="btnOpenCatalogLanding" title="Trải nghiệm lịch mẫu 68 ngành thuộc 13 Khoa Bách Khoa">
+            <button type="button" class="btn btn-primary landing-catalog-btn" id="btnStartDemoLanding" title="Mở ngay một lịch mẫu để xem cách BK Plan xếp lịch">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 5v14l11-7z"></path>
+              </svg>
+              <span>Dùng lịch mẫu</span>
+            </button>
+            <button type="button" class="btn btn-secondary landing-catalog-btn" id="btnOpenCatalogLanding" title="Mở danh mục ngành để chọn lịch mẫu 68 ngành thuộc 13 Khoa Bách Khoa">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
                 <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
               </svg>
-              <span>Dùng thử ngay</span>
+              <span>Chọn ngành để thử</span>
             </button>
             <div class="landing-proof-pills" aria-label="Điểm nổi bật">
               <span class="landing-proof-pill">13 Khoa · 68 Ngành</span>
@@ -1181,7 +1187,7 @@
           </div>
         </header>
 
-        <section class="landing-preview-card glow-surface" aria-label="Xem trước phương án thời khóa biểu BK Plan">
+        <section class="landing-preview-card glow-surface" aria-label="Xem trước phương án thời khóa biểu BK Plan" aria-describedby="sampleTimetableSummary">
           <div class="landing-preview-bar">
             <div class="landing-preview-meta" aria-live="polite" aria-atomic="true">
               <span class="landing-preview-badge" id="samplePlanLabel">Lịch mẫu 1</span>
@@ -1195,7 +1201,7 @@
             </button>
           </div>
 
-          <div class="landing-mini-grid" aria-hidden="true">
+          <div class="landing-mini-grid" role="group" aria-label="Bảng xem trước lịch mẫu">
             <div class="mini-day-col">
               <div class="mini-day-head">T2</div>
               <div class="mini-slot is-d1">
@@ -1203,7 +1209,7 @@
                 <span class="mini-slot-name">Hệ điều hành</span>
                 <span class="mini-slot-meta mono">T2–4 · H6</span>
               </div>
-              <div class="mini-slot-gap"></div>
+              <div class="mini-slot-gap" aria-hidden="true"></div>
             </div>
 
             <div class="mini-day-col">
@@ -1213,12 +1219,12 @@
                 <span class="mini-slot-name">Lập trình NC</span>
                 <span class="mini-slot-meta mono">T2–4 · H1</span>
               </div>
-              <div class="mini-slot-gap"></div>
+              <div class="mini-slot-gap" aria-hidden="true"></div>
             </div>
 
             <div class="mini-day-col">
               <div class="mini-day-head">T4</div>
-              <div class="mini-slot-gap"></div>
+              <div class="mini-slot-gap" aria-hidden="true"></div>
               <div class="mini-slot is-retake">
                 <span class="mini-slot-code mono">MT1005</span>
                 <span class="mini-slot-name">Giải tích 2</span>
@@ -1233,7 +1239,7 @@
                 <span class="mini-slot-name">Quản lý DA</span>
                 <span class="mini-slot-meta mono">T2–4 · H2</span>
               </div>
-              <div class="mini-slot-gap"></div>
+              <div class="mini-slot-gap" aria-hidden="true"></div>
             </div>
 
             <div class="mini-day-col is-day-free">
@@ -1245,15 +1251,16 @@
             </div>
           </div>
 
-          <div class="landing-preview-foot" aria-hidden="true">
+          <div class="landing-preview-foot" role="note" aria-label="Chú giải lịch mẫu">
             <div class="landing-preview-legend">
-              <span class="preview-leg-item"><span class="preview-leg-dot is-d1"></span>Giữ Đ1</span>
-              <span class="preview-leg-item"><span class="preview-leg-dot is-swap"></span>Đổi Đ1</span>
-              <span class="preview-leg-item"><span class="preview-leg-dot is-retake"></span>Cải thiện</span>
-              <span class="preview-leg-item"><span class="preview-leg-dot is-new"></span>Môn mới</span>
+              <span class="preview-leg-item"><span class="preview-leg-dot is-d1" aria-hidden="true"></span>Giữ Đ1</span>
+              <span class="preview-leg-item"><span class="preview-leg-dot is-swap" aria-hidden="true"></span>Đổi Đ1</span>
+              <span class="preview-leg-item"><span class="preview-leg-dot is-retake" aria-hidden="true"></span>Cải thiện</span>
+              <span class="preview-leg-item"><span class="preview-leg-dot is-new" aria-hidden="true"></span>Môn mới</span>
             </div>
             <span class="landing-preview-foot-note">CS1 &amp; CS2 · Ít chuyển cơ sở</span>
           </div>
+          <p class="sr-only" id="sampleTimetableSummary" aria-live="polite" aria-atomic="true">Lịch mẫu 1. Nghỉ thứ Sáu. Bốn môn học được phân bổ trong tuần.</p>
         </section>
 
         <section class="landing-palette" aria-labelledby="paletteTitle">
@@ -1312,7 +1319,7 @@
               <h2 id="landingCardTitle">Đồng bộ MyBK</h2>
               <span class="auth-sso-pill">SSO · HCMUT</span>
             </div>
-            <p class="muted" id="landingCardLead">Chỉ đọc 100% · Chạy cục bộ · Không lưu mật khẩu.</p>
+            <p class="muted" id="landingCardLead">Chỉ đọc 100% · Phiên tạm thời · Không lưu mật khẩu.</p>
             <div class="landing-auth-trust" aria-label="Cam kết bảo mật">
               <span><i class="landing-auth-trust-dot" aria-hidden="true"></i>Chỉ đọc dữ liệu</span>
               <span>Không lưu mật khẩu</span>
@@ -1758,20 +1765,7 @@
                 <!-- Mobile-only quick bar (hidden on desktop so weekly grid starts right under stage-bar) -->
                 <div class="calendar-mobile-quickbar" aria-label="Thao tác nhanh lịch tuần trên di động">
                   <button type="button" class="btn btn-secondary btn-xs" id="btnAddCustomBlockMobile">+ Thêm khối</button>
-                  <button type="button" class="btn btn-secondary btn-xs mobile-radar-btn" id="btnOpenRadarMobile" title="Radar Slot: theo dõi suất trống &amp; săn +Δ Rubric v2 (100% chỉ đọc)">Radar Slot</button>
-                  <button type="button" class="btn btn-secondary btn-xs mobile-share-btn" id="btnShareScheduleMobile" title="Tạo mã chia sẻ lịch hoặc ghép lịch bạn bè">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <circle cx="18" cy="5" r="3"></circle>
-                      <circle cx="6" cy="12" r="3"></circle>
-                      <circle cx="18" cy="19" r="3"></circle>
-                      <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
-                      <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
-                    </svg>
-                    <span>Chia sẻ</span>
-                  </button>
-                  <button type="button" class="btn btn-secondary btn-xs mobile-export-png-btn" id="btnOpenExportPngMobile" title="Lưu ảnh thời khóa biểu PNG">Lưu PNG</button>
-                  <button type="button" class="btn btn-secondary btn-xs mobile-roadmap-btn" id="btnOpenRoadmapMobile" title="Xem lộ trình CTĐT &amp; chuỗi tiên quyết">Lộ trình</button>
-                  <button type="button" class="btn btn-secondary btn-xs mobile-excluded-btn view-btn" data-view="excluded" title="Xem môn bị loại &amp; trùng lịch">Bị loại</button>
+                  <button type="button" class="btn btn-secondary btn-xs mobile-tools-trigger" popovertarget="mobileMore" aria-controls="mobileMore" aria-label="Mở Công cụ">Công cụ</button>
                 </div>
                 <div id="summerNotice" class="summer-notice" role="status" hidden></div>
                 <div id="demandPlanDetail" class="demand-detail" hidden></div>
@@ -2634,6 +2628,20 @@
           <span>Thêm</span>
         </button>
         <div id="mobileMore" popover="auto" role="group" aria-label="Công cụ khác">
+          <button type="button" class="btn btn-secondary btn-xs mobile-nav-btn mobile-more-action mobile-radar-btn" id="btnOpenRadarMobile" title="Radar Slot: theo dõi suất trống &amp; săn +Δ Rubric v2 (100% chỉ đọc)">Radar Slot</button>
+          <button type="button" class="btn btn-secondary btn-xs mobile-nav-btn mobile-more-action mobile-share-btn" id="btnShareScheduleMobile" title="Tạo mã chia sẻ lịch hoặc ghép lịch bạn bè">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="18" cy="5" r="3"></circle>
+              <circle cx="6" cy="12" r="3"></circle>
+              <circle cx="18" cy="19" r="3"></circle>
+              <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+              <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+            </svg>
+            <span>Chia sẻ</span>
+          </button>
+          <button type="button" class="btn btn-secondary btn-xs mobile-nav-btn mobile-more-action mobile-export-png-btn" id="btnOpenExportPngMobile" title="Lưu ảnh thời khóa biểu PNG">Lưu PNG</button>
+          <button type="button" class="btn btn-secondary btn-xs mobile-nav-btn mobile-more-action mobile-roadmap-btn" id="btnOpenRoadmapMobile" title="Xem lộ trình CTĐT &amp; chuỗi tiên quyết">Lộ trình</button>
+          <button type="button" class="btn btn-secondary btn-xs mobile-nav-btn mobile-more-action mobile-excluded-btn view-btn" data-view="excluded" title="Xem môn bị loại &amp; trùng lịch">Bị loại</button>
           <button type="button" class="mobile-nav-btn" data-mobile-tab="gpa">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M22 10v6M2 10l10-5 10 5-10 5z"></path>
@@ -4254,8 +4262,8 @@
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
   </div>
 
-  <script src="/static/sfx.js?v=20261217landing"></script>
-  <script id="appMainScript" src="/static/app.js?v=20261217landing"></script>
+  <script src="/static/sfx.js?v=20261218redesign"></script>
+  <script id="appMainScript" src="/static/app.js?v=20261218redesign"></script>
   <script id="assetFallbackGuard">
     (function () {
       function isStylesheetLoaded(lnk) {

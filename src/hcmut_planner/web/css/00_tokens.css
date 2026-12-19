@@ -41,6 +41,11 @@
   --dur-exit: 135ms;
   --press-scale-btn: 0.96;
   --press-scale-card: 0.985;
+  /* Four-tier surface model: dense reading surfaces stay stable and explicit. */
+  --surface-canvas: var(--canvas);
+  --surface-recessed: var(--glass-recessed);
+  --surface-panel: var(--glass-pane);
+  --surface-raised: var(--surface-float);
   --frost-panel: var(--card-bg);
   --frost-float: var(--surface-float);
   --frost-filter: none;
