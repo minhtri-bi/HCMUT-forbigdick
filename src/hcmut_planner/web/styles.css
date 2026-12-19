@@ -24738,6 +24738,16 @@ body.is-roadmap-mode .roadmap-blocks-grid {
    breakpoints. Dense timetable data stays compact; surrounding controls gain
    room so the schedule remains the visual focal point.
    */
+@media (min-width: 981px) {
+  .landing-grid {
+    grid-template-areas:
+      "head auth"
+      "showcase showcase"
+      "palette palette"
+      "bento bento";
+  }
+}
+
 @media (min-width: 1120px) {
   .landing {
     padding-inline: clamp(24px, 3vw, 48px);

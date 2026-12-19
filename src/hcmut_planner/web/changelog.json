@@ -1,5 +1,14 @@
 [
   {
+    "id": "2026-12-19-landing-gon-dung-bo-cuc-desk",
+    "deployed_at": "2026-12-19T14:21:57+07:00",
+    "title": "Landing gọn đúng bố cục desktop",
+    "bullets": [
+      "Trang chủ: đặt khối giới thiệu và Đồng bộ MyBK trên cùng hàng, đưa lịch mẫu xuống dưới để sinh viên thấy trọng tâm mà không bị dồn thành một cột dài."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-19-gon-cap-nhat-va-ro-trang-tha",
     "deployed_at": "2026-12-19T11:31:10+07:00",
     "title": "Gọn cập nhật và rõ trạng thái mobile",
