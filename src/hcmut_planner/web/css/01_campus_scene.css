@@ -253,12 +253,17 @@ body[data-app-mode="planner"] .campus-scene[data-glass]:not([hidden]) ~ .app-she
 
 @media (min-width: 769px) {
   .campus-scene[data-glass]:not([hidden]) ~ .app-shell .calendar-card {
-    background: var(--surface-calm);
+    background: transparent;
   }
 }
 
-.campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.bkal-week-grid-wrap, .timetable-grid, .bkal-week-grid) {
+.campus-scene[data-glass]:not([hidden]) ~ .app-shell .bkal-week-grid-wrap {
   background: var(--table-bg);
+  --hairline: var(--glass-border-strong);
+}
+
+.campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.timetable-grid, .bkal-week-grid) {
+  background: transparent;
   --hairline: var(--glass-border-strong);
 }
 
