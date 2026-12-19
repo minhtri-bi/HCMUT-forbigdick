@@ -227,23 +227,23 @@ body[data-app-mode="planner"] .campus-scene[data-glass]:not([hidden]) ~ .app-she
 
 @media (min-width: 769px) {
   .campus-scene[data-glass]:not([hidden]) ~ .app-shell .calendar-card {
-    background: var(--campus-glass);
+    background: transparent;
   }
 }
 
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell .bkal-week-grid-wrap {
-  background: var(--campus-glass);
+  background: var(--table-bg);
   --hairline: var(--glass-border-strong);
 }
 
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.timetable-grid, .bkal-week-grid) {
-  background: var(--campus-glass);
+  background: transparent;
   --hairline: var(--glass-border-strong);
   --table-head-bg: var(--campus-label);
 }
 
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.timetable-grid, .bkal-week-grid) td:has(.slot-block, .bkal-grid-card) {
-  background: var(--campus-glass);
+  background: var(--table-bg);
 }
 
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.stage-bar, .calendar-foot-bar, .bkal-preview-head) {
