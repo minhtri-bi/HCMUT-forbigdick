@@ -20230,6 +20230,15 @@ select.gpa-retake-target-sel,
   gap: 10px;
 }
 
+body.is-roadmap-mode .roadmap-blocks-grid.is-sparse {
+  grid-template-columns: minmax(230px, 320px);
+  justify-content: start;
+}
+
+body.is-roadmap-mode #viewRoadmap > .roadmap-card:first-child:has(.roadmap-blocks-grid.is-sparse) {
+  max-width: 760px;
+}
+
 .rm-block-card {
   display: flex;
   flex-direction: column;

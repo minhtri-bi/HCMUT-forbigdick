@@ -14964,10 +14964,12 @@
     const pop = $("themePopover");
     const btn = $("btnThemeToggle");
     if (!pop || pop.hidden) return;
+    const restoreTarget = themeOpener || btn;
     pop.hidden = true;
+    pop.removeAttribute("aria-modal");
     btn?.setAttribute("aria-expanded", "false");
     themeOpener?.setAttribute("aria-expanded", "false");
-    if (restoreFocus) (themeOpener || btn)?.focus();
+    if (restoreFocus) restoreTarget?.focus();
     themeOpener = null;
   }
 
@@ -15017,10 +15019,11 @@
     if ($("inlineHelpPopover") && !$("inlineHelpPopover").hidden) {
       closeInlineHelpPopover();
     }
-    pop.hidden = false;
-    btn.setAttribute("aria-expanded", "true");
-    themeOpener = opener;
+    themeOpener = opener || document.activeElement || btn;
     themeOpener?.setAttribute("aria-expanded", "true");
+    pop.hidden = false;
+    pop.setAttribute("aria-modal", "true");
+    btn.setAttribute("aria-expanded", "true");
     syncSfxToggleUi();
     syncCustomStudioUi();
     const isCustom = getActiveThemeId() === CUSTOM_THEME_ID;
@@ -15036,7 +15039,6 @@
       }
     }
   }
-
   function closeWorkspaceDisclosureMenus(restoreFocus = false) {
     let focusTarget = null;
     for (const id of ["topbarMoreMenu", "stageToolsMenu"]) {
@@ -15212,6 +15214,18 @@
     }
     if ($("repairDialog")?.open || $("tuitionDialog")?.open) return; // Native dialogs own focus, Escape and navigation.
 
+    const themePop = $("themePopover");
+    if (themePop && !themePop.hidden) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeThemePopover(true);
+        return;
+      }
+      if (e.key === "Tab") {
+        trapFocusTab(e, themePop);
+        return;
+      }
+    }
     if (state.activeModal) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -24496,6 +24510,7 @@
     const bnCountEl = $("roadmapBottleneckCount");
     renderRoadmapRequirementsSection(state.result?.requirements_audit || null);
     if (!blocksEl || !bnEl) return;
+    blocksEl.classList.remove("is-sparse");
 
     const ch = state.result?.curriculum_health;
     if (!ch) {
@@ -24676,6 +24691,7 @@
         }
       });
       blocksEl.innerHTML = htmlParts.join("");
+      blocksEl.classList.toggle("is-sparse", blocks.length === 1 && expandedIdx < 0);
     }
 
     const courseNameByCode = new Map();
