@@ -15,6 +15,7 @@ from hcmut_planner.app import session_runner
 from hcmut_planner.app.errors import PublicDemoForbiddenError, StaleWorkspaceError
 from hcmut_planner.app.schemas import CalendarExportRequest, ExamScanRequest
 from hcmut_planner.app.state import AppState, _build_calendar_bundle_for_state
+from hcmut_planner.domain.models import InteractiveFilter
 from hcmut_planner.mybk.http_client import _ReadOnlyHttpClient
 from hcmut_planner.mybk.parsers import parse_mybk_exam_schedule_html, parse_mybk_exam_schedule_json
 from hcmut_planner.mybk.security import (
@@ -315,4 +316,89 @@ def test_playwright_exam_scan_preview_ics_and_google(
     expect(page.locator("#btnPushGcalApi")).to_be_disabled()
     expect(preview).not_to_contain_text("EE2001")
     assert reads[-1][1].endswith("namhoc=2026&hocky=2")
+    page.close()
+
+
+def test_playwright_bkalendar_stale_preview_recovery(
+    local_app: tuple[Browser, AppState, str],
+) -> None:
+    """Stale BKalendar previews disable exports and recover through the planner."""
+    browser, state, url = local_app
+    state.load_workspace(test_account_isolation._workspace("alice"), save_cache=False)
+    state.run_solve(
+        InteractiveFilter(
+            min_credits=0,
+            max_credits=22,
+            enforce_tctl_gate=False,
+        )
+    )
+    preview_fail_next = True
+    preview_calls: list[dict[str, Any]] = []
+    gcal_writes: list[str] = []
+
+    def preview_route(route: Route) -> None:
+        nonlocal preview_fail_next
+        preview_calls.append(route.request.post_data_json or {})
+        if preview_fail_next:
+            preview_fail_next = False
+            route.fulfill(
+                status=409,
+                content_type="application/json",
+                body=json.dumps({"error": "Lịch đã thay đổi. Hãy tải lại phương án mới nhất."}),
+            )
+        else:
+            route.continue_()
+
+    def capture_request(request: Any) -> None:
+        if request.method == "POST" and "googleapis.com/calendar" in request.url:
+            gcal_writes.append(request.url)
+
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    page.set_default_timeout(10000)
+    page.on("request", capture_request)
+    page.route("**/api/calendar/preview", preview_route)
+    page.goto(url)
+    page.wait_for_selector("#viewCalendar:not([hidden])")
+
+    def open_bkalendar() -> None:
+        if page.evaluate("window.innerWidth") <= 768:
+            page.locator("#btnMobileMore").click()
+            page.locator('#mobileMore [data-mobile-tab="bkalendar"]').click()
+        else:
+            page.locator("#btnTabBkalendar").click()
+
+    open_bkalendar()
+    page.wait_for_selector("#viewBkalendar:not([hidden])")
+    expect(page.locator("#calPreviewError")).to_be_visible()
+    expect(page.locator("#calPreviewError")).to_contain_text(
+        "Lịch đã thay đổi. Hãy xem lại phương án trước khi xuất."
+    )
+    expect(page.locator("#btnDownloadCalIcs")).to_be_disabled()
+    expect(page.locator("#btnPushGcalApi")).to_be_disabled()
+    expect(page.locator("#btnCalPreviewRecover")).to_be_visible()
+    assert not gcal_writes
+
+    page.locator("#btnCalPreviewRecover").click()
+    page.wait_for_selector("#viewCalendar:not([hidden])")
+    open_bkalendar()
+    page.wait_for_function(
+        "() => document.querySelector('#calPreviewSummary')?.textContent.includes('buổi')"
+    )
+    expect(page.locator("#calPreviewError")).to_be_hidden()
+    expect(page.locator("#btnDownloadCalIcs")).to_be_enabled()
+    expect(page.locator("#btnPushGcalApi")).to_be_enabled()
+    assert preview_calls and preview_calls[-1]["source"] == "plan"
+    assert not gcal_writes
+
+    page.set_viewport_size({"width": 1366, "height": 768})
+    preview_fail_next = True
+    page.locator("#btnModePlanner").click()
+    open_bkalendar()
+    expect(page.locator("#calPreviewError")).to_be_visible()
+    expect(page.locator("#btnDownloadCalIcs")).to_be_disabled()
+    expect(page.locator("#btnPushGcalApi")).to_be_disabled()
+    expect(page.locator("#btnCalPreviewRecover")).to_be_visible()
+    page.locator("#btnCalPreviewRecover").click()
+    page.wait_for_selector("#viewCalendar:not([hidden])")
+    assert not gcal_writes
     page.close()

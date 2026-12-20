@@ -1,5 +1,14 @@
 [
   {
+    "id": "2026-12-20-sua-preview-va-xuat-lich-bka",
+    "deployed_at": "2026-12-20T14:34:38+07:00",
+    "title": "Sửa preview và xuất lịch BKalendar khi phương án thay đổi",
+    "bullets": [
+      "BKalendar: khóa nút xuất khi bản xem trước đã cũ và thêm nút quay lại Xếp lịch để tạo lại lịch an toàn sau khi phương án thay đổi."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-19-quiet-campus-instrument",
     "deployed_at": "2026-12-19T23:05:39+07:00",
     "title": "Ổn định giao diện lịch",

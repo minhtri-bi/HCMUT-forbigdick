@@ -394,6 +394,116 @@ assert.strictEqual(api.getSelectedVariantIndex(), 1);
 
 
 @pytest.mark.skipif(not _NODE_AVAILABLE, reason="node not installed")
+def test_bkalendar_export_buttons_follow_fresh_preview_state_node() -> None:
+    """BKalendar export controls stay disabled until a current non-empty preview is ready."""
+    script = (
+        _SLICE_HELPER_JS
+        + r"""
+const code = [
+  sliceBetween("function isCalendarExportReady(", "function buildBkalEmptyScanHtml("),
+].join("\n\n");
+const ids = [
+  "tabCalPlan", "calPaneCurrentTkb", "calPanePlan", "calPaneDkmh", "calPaneExam",
+  "calExportActions", "btnBkalAddCustomBlock", "bkalTimetableControls",
+  "calPlanScopeWrap", "calIncludeDkmhWrap", "calPasteWrap", "btnToggleCalPaste",
+  "calCurrentTkbStatus", "btnScanCurrentTkb", "calPlanStatus", "calDkmhTitle",
+  "calDkmhPlanBadge", "btnCalDkmhGcal", "bkalPreviewViewSwitch",
+  "bkalWeekGridWrap", "calPreviewList", "btnPushGcalApi", "btnDownloadCalIcs",
+];
+const dom = Object.fromEntries(ids.map((id) => [
+  id,
+  {
+    hidden: false,
+    disabled: false,
+    textContent: "",
+    href: "",
+    value: "",
+    setAttribute() {},
+    classList: { toggle() {} },
+  },
+]));
+let examSyncs = 0;
+let examReady = false;
+const sandbox = {
+  $: (id) => dom[id] || null,
+  document: { querySelectorAll: () => [] },
+  computeCalPayloadKey: () => "fresh",
+  buildCalendarExportPayload: () => ({ source: sandbox.state.calExport.source }),
+  getSelectedPlan: () => null,
+  formatTermShort: () => "",
+  buildDkmhGcalUrlForPlan: () => "",
+  syncExamControls: () => {
+    examSyncs += 1;
+    dom.btnPushGcalApi.disabled = !examReady;
+    dom.btnDownloadCalIcs.disabled = !examReady;
+  },
+  state: {
+    activeTerm: "",
+    currentTkbCount: 1,
+    workspaceMeta: null,
+    examSchedule: null,
+    calExport: {
+      source: "plan",
+      planScope: "current_week",
+      pasteExpanded: false,
+      colorMode: "rainbow",
+      previewView: "grid",
+      preview: { events: [{ code: "CO2017" }] },
+      previewKey: "fresh",
+      loading: false,
+      pushing: false,
+    },
+  },
+};
+vm.runInNewContext(code + "\nglobalThis.__api = { syncCalendarModalUi };", sandbox);
+const syncCalendarModalUi = sandbox.__api.syncCalendarModalUi;
+const assertDisabled = (message) => {
+  assert.strictEqual(dom.btnPushGcalApi.disabled, true, message);
+  assert.strictEqual(dom.btnDownloadCalIcs.disabled, true, message);
+};
+const assertEnabled = (message) => {
+  assert.strictEqual(dom.btnPushGcalApi.disabled, false, message);
+  assert.strictEqual(dom.btnDownloadCalIcs.disabled, false, message);
+};
+
+syncCalendarModalUi();
+assertEnabled("matching non-empty preview enables both exports");
+sandbox.state.calExport.preview = null;
+syncCalendarModalUi();
+assertDisabled("missing preview disables both exports");
+sandbox.state.calExport.preview = { events: [{ code: "CO2017" }] };
+sandbox.state.calExport.previewKey = "stale";
+syncCalendarModalUi();
+assertDisabled("stale preview key disables both exports");
+sandbox.state.calExport.previewKey = "fresh";
+sandbox.state.calExport.loading = true;
+syncCalendarModalUi();
+assertDisabled("loading preview disables both exports");
+sandbox.state.calExport.loading = false;
+sandbox.state.calExport.pushing = true;
+syncCalendarModalUi();
+assertDisabled("pushing disables both exports");
+sandbox.state.calExport.pushing = false;
+syncCalendarModalUi();
+assertEnabled("completed preview re-enables both exports");
+
+sandbox.state.calExport.source = "exam_schedule";
+sandbox.state.examSchedule = { term: "HK262", kind: "midterm", terms: { HK262: { midterm: 1 } } };
+examReady = false;
+syncCalendarModalUi();
+assert.strictEqual(examSyncs, 1);
+assertDisabled("exam controls retain their dedicated readiness gate");
+examReady = true;
+syncCalendarModalUi();
+assert.strictEqual(examSyncs, 2);
+assertEnabled("exam controls still follow their dedicated gate");
+console.log(JSON.stringify({ ok: true }));
+"""
+    )
+    assert _run_node(script, {"appJsPath": str(APP_JS)})["ok"] is True
+
+
+@pytest.mark.skipif(not _NODE_AVAILABLE, reason="node not installed")
 def test_m4_recovery_banner_only_loosens_never_tightens_node() -> None:
     """[M4] renderRecoveryBanner emits only strictly loosening controls (never tightens 5 -> 4)."""
     script = (
