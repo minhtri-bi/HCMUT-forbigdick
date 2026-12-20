@@ -5663,9 +5663,9 @@ html body:not(.is-landing) {
 
 
 
-/* Campus phase colours belong to the canvas; workspace reading surfaces keep the theme ladder. */
-html[data-campus-light] body:not(.is-landing) .app-shell {
-  color: var(--ink);
+/* Keep shell chrome in the campus phase while dense timetable text stays on theme ink tokens. */
+html[data-campus-light] .app-shell {
+  color: var(--campus-ink);
 }
 
 @keyframes campusAtmosphereDrift {
