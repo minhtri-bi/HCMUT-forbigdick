@@ -804,6 +804,7 @@
     const bnCountEl = $("roadmapBottleneckCount");
     renderRoadmapRequirementsSection(state.result?.requirements_audit || null);
     if (!blocksEl || !bnEl) return;
+    blocksEl.classList.remove("is-sparse");
 
     const ch = state.result?.curriculum_health;
     if (!ch) {
@@ -984,6 +985,7 @@
         }
       });
       blocksEl.innerHTML = htmlParts.join("");
+      blocksEl.classList.toggle("is-sparse", blocks.length === 1 && expandedIdx < 0);
     }
 
     const courseNameByCode = new Map();

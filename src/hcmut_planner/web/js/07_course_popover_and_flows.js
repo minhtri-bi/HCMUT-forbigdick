@@ -1808,10 +1808,12 @@
     const pop = $("themePopover");
     const btn = $("btnThemeToggle");
     if (!pop || pop.hidden) return;
+    const restoreTarget = themeOpener || btn;
     pop.hidden = true;
+    pop.removeAttribute("aria-modal");
     btn?.setAttribute("aria-expanded", "false");
     themeOpener?.setAttribute("aria-expanded", "false");
-    if (restoreFocus) (themeOpener || btn)?.focus();
+    if (restoreFocus) restoreTarget?.focus();
     themeOpener = null;
   }
 
@@ -1861,10 +1863,11 @@
     if ($("inlineHelpPopover") && !$("inlineHelpPopover").hidden) {
       closeInlineHelpPopover();
     }
-    pop.hidden = false;
-    btn.setAttribute("aria-expanded", "true");
-    themeOpener = opener;
+    themeOpener = opener || document.activeElement || btn;
     themeOpener?.setAttribute("aria-expanded", "true");
+    pop.hidden = false;
+    pop.setAttribute("aria-modal", "true");
+    btn.setAttribute("aria-expanded", "true");
     syncSfxToggleUi();
     syncCustomStudioUi();
     const isCustom = getActiveThemeId() === CUSTOM_THEME_ID;
@@ -1880,4 +1883,3 @@
       }
     }
   }
-

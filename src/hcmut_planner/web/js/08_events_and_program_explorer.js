@@ -173,6 +173,18 @@
     }
     if ($("repairDialog")?.open || $("tuitionDialog")?.open) return; // Native dialogs own focus, Escape and navigation.
 
+    const themePop = $("themePopover");
+    if (themePop && !themePop.hidden) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeThemePopover(true);
+        return;
+      }
+      if (e.key === "Tab") {
+        trapFocusTab(e, themePop);
+        return;
+      }
+    }
     if (state.activeModal) {
       if (e.key === "Escape") {
         e.preventDefault();
