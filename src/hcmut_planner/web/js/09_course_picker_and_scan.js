@@ -859,12 +859,7 @@
   });
 
   $("btnOpenLogin").addEventListener("click", (e) => {
-    state.forceAccountSwitch = false;
-    state.loginContext = "default";
-    state.quickRefreshCodes = [];
-    state.tkbOnlyScan = false;
-    if ($("quickRefreshBanner")) $("quickRefreshBanner").hidden = true;
-    $("loginFormError").hidden = true;
+    resetLoginModalTransientState();
     applyDeploymentModeUi();
     openModal(
       $("loginModal"),
@@ -883,7 +878,7 @@
       username: "",
       password: "",
       headless: true,
-      targetDotHint: $("inpDotHint").value,
+      targetDotHint: resolveLoginModalDotHint(),
       onlyCodes: state.quickRefreshCodes,
       extraCodes: parseExtraCourseCodesInput($("inpScanExtraCodes")?.value || ""),
       tkbOnly: state.tkbOnlyScan,
@@ -894,6 +889,7 @@
   });
 
   $("btnSwitchAccount")?.addEventListener("click", () => {
+    resetLoginModalTransientState({ keepAccountSwitch: true });
     state.forceAccountSwitch = true;
     applyDeploymentModeUi();
     $("inpMybkUser")?.focus();
@@ -1193,7 +1189,7 @@
         username: "",
         password: "",
         headless: true,
-        targetDotHint: $("inpDotHint").value,
+        targetDotHint: resolveLoginModalDotHint(),
         onlyCodes: state.quickRefreshCodes,
         extraCodes,
         tkbOnly: state.tkbOnlyScan,
@@ -1208,7 +1204,7 @@
       username: $("inpMybkUser").value,
       password: $("inpMybkPass").value,
       headless: $("chkHeadless").checked,
-      targetDotHint: $("inpDotHint").value,
+      targetDotHint: resolveLoginModalDotHint(),
       onlyCodes: state.quickRefreshCodes,
       extraCodes,
       tkbOnly: state.tkbOnlyScan,
@@ -1253,7 +1249,7 @@
       username: "",
       password: "",
       headless: false,
-      targetDotHint: meta.targetDotHint || state.workspaceMeta?.dot_dk_name || "",
+      targetDotHint: meta.targetDotHint || (meta.onlyCodes?.length ? state.workspaceMeta?.dot_dk_name || "" : ""),
       onlyCodes: Array.isArray(meta.onlyCodes) ? meta.onlyCodes : [],
       extraCodes: Array.isArray(meta.extraCodes) ? meta.extraCodes : [],
       tkbOnly: Boolean(meta.tkbOnly),
@@ -1273,7 +1269,7 @@
         username: "",
         password: "",
         headless: true,
-        targetDotHint: meta.targetDotHint || state.workspaceMeta?.dot_dk_name || "",
+        targetDotHint: meta.targetDotHint || (meta.onlyCodes?.length ? state.workspaceMeta?.dot_dk_name || "" : ""),
         onlyCodes: Array.isArray(meta.onlyCodes) ? meta.onlyCodes : [],
         extraCodes: Array.isArray(meta.extraCodes) ? meta.extraCodes : [],
         tkbOnly: Boolean(meta.tkbOnly),
@@ -1468,7 +1464,8 @@
     scheduleAutoSolve(0);
   });
   $("inpMaxD1Edits").addEventListener("input", () => {
-    $("chkKeepD1").checked = Number($("inpMaxD1Edits").value) === 0;
+    const raw = $("inpMaxD1Edits").value.trim(); if (!raw) return;
+    $("chkKeepD1").checked = Number(raw) === 0;
     syncDrawerUi(readFilterFromControls());
     scheduleAutoSolve(300);
   });
@@ -1671,17 +1668,7 @@
       const text = await file.text();
       const parsed = JSON.parse(text);
       await apiPost("/api/workspace/load", { source: "json", workspace: parsed });
-      state.selectedRank = 1;
-      state.pinnedCodes.clear();
-      state.excludedCodes.clear();
-      state.forceIncludeCodes.clear();
-      state.lockedGroups = {};
-      state.blockedSections = [];
-      state.anchorPlanCourses = [];
-      state.anchorMode = "none";
-      resetVariantState();
-      state.gpa.initializedKey = null;
-      state.smartProfileDismissed = false;
+      resetWorkspaceTransientUiState();
       closeModal($("loginModal"), false);
       await refreshState();
       applyBkalAutoDefaults(true);
@@ -2247,7 +2234,7 @@
     sfx()?.playToggle(willOpen);
   });
 
-  $("btnCloseCoursePop").addEventListener("click", closeCoursePopover);
+  $("btnCloseCoursePop").addEventListener("click", () => closeCoursePopover(true));
 
   $("solveErrorBanner").addEventListener("click", (e) => {
     const recBtn = e.target.closest("[data-recover]");

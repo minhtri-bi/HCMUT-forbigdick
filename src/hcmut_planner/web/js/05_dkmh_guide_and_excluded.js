@@ -194,9 +194,9 @@
           day: Number(s.day),
           start: Number(s.start),
           end: Number(s.end),
-          weeks: Array.isArray(s.weeks)
-            ? s.weeks.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 53)
-            : [],
+          weeks: (Array.isArray(s.week_list) ? s.week_list : Array.isArray(s.weeks) ? s.weeks : [])
+            .map((v) => Number(v))
+            .filter((n) => Number.isInteger(n) && n >= 1 && n <= 53),
         }))
         .filter(
           (s) =>
@@ -582,9 +582,7 @@
           bannerEl.textContent = `Quét lại sĩ số cho ${codes.length} môn (PA #${plan.rank}).`;
         }
         state.loginContext = "local_cache_quick";
-        if ($("inpDotHint") && state.workspaceMeta?.dot_dk_name) {
-          $("inpDotHint").value = state.workspaceMeta.dot_dk_name;
-        }
+        state.quickRefreshDotHint = state.workspaceMeta?.dot_dk_name || "";
         $("loginFormError").hidden = true;
         applyDeploymentModeUi();
         openModal(

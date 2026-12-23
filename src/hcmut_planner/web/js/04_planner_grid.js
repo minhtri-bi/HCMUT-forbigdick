@@ -153,21 +153,15 @@
       renderRankModeOptions(res.plan_ranking_modes, state.filter?.rank_mode);
     }
 
+    const pillEl = $("headerTermPill"), dotListEl = $("dotHintList");
     if (meta) {
-      const termLabel = (meta.dot_dk_name || meta.term || "HK262").replace("_", " ");
-      $("headerTermPill").hidden = false;
-      $("headerTermPill").textContent = termLabel;
+      const rawDot = meta.dot_dk_name || meta.term || "";
       const availDots = Array.isArray(meta.available_dots) ? meta.available_dots : [];
-      $("headerTermPill").title = availDots.length
-        ? `Đợt ĐK đã quét: ${meta.dot_dk_name || meta.term} (các đợt phát hiện: ${availDots.join(", ")})`
-        : `Đợt ĐK đã quét: ${meta.dot_dk_name || meta.term}`;
+      pillEl.hidden = !rawDot;
+      pillEl.textContent = rawDot ? rawDot.replaceAll("_", " ") : "";
+      pillEl.title = rawDot ? `Đợt ĐK đã quét: ${rawDot}${availDots.length ? ` (các đợt phát hiện: ${availDots.join(", ")})` : ""}` : "";
       renderRegistrationWindow(meta);
-      const dotListEl = $("dotHintList");
-      if (dotListEl) {
-        dotListEl.innerHTML = availDots
-          .map((d) => `<option value="${escapeHtml(d)}"></option>`)
-          .join("");
-      }
+      if (dotListEl) dotListEl.innerHTML = availDots.map((d) => `<option value="${escapeHtml(d)}"></option>`).join("");
       const audit = meta.scan_audit;
       if ($("roBadge")) {
         const blockedCnt = Number(audit?.blocked_requests || 0);
@@ -181,7 +175,7 @@
             ? `Chỉ đọc: ${audit.allowed_requests} yêu cầu đọc / ${blockedCnt} bị chặn${blockedNote}`
             : "Khóa 100% chế độ chỉ đọc — không bao giờ tự bấm ĐKMH";
       }
-    }
+    } else { pillEl.hidden = true; pillEl.textContent = ""; if (dotListEl) dotListEl.innerHTML = ""; }
 
     // Compact Profile Pill & Popover
     const sp = res.student_profile || null;
@@ -1241,7 +1235,7 @@
     const summer = state.result?.term_policy?.kind === "summer";
     if (summer) {
       invalidateSummerPrices();
-      if (!budgetInputValid()) return;
+      if (!budgetInputValid()) { delete document.body.dataset.feesPending; return; }
     }
     clearTimeout(state.solveDebounceTimer);
     state.solveDebounceTimer = null;
@@ -1269,6 +1263,7 @@
       }
     } catch (err) {
       if (isCurrent()) {
+        delete document.body.dataset.feesPending;
         $("solveErrorBanner").hidden = false;
         $("solveErrorBanner").textContent = `Lỗi xếp lịch: ${err.message}`;
         showToast(`Lỗi xếp lịch: ${err.message}`, "error");

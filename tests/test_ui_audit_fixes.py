@@ -1501,3 +1501,70 @@ const api = sandbox.__api;
 """
     )
     assert _run_node(script, {"appJsPath": str(APP_JS)})["ok"] is True
+
+
+def test_slice3_frontend_audit_regressions() -> None:
+    """Cover Share->TM week_list, quick export preview refresh, GSI cleanup, dot-hint, header pill, feesPending, and Roadmap SAT."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    js = APP_JS.read_text(encoding="utf-8")
+
+    # 1. Static HTML placeholders cleared and all 3 asset cache-busters synced
+    assert 'id="headerTermPill" hidden></span>' in html
+    assert 'id="calDkmhTitle">Đợt ĐKMH</strong>' in html
+    assert 'id="calDkmhTitle">HK262_D2' not in html
+    m_css = re.search(r"/static/styles\.css\?v=(\w+)", html)
+    m_sfx = re.search(r"/static/sfx\.js\?v=(\w+)", html)
+    m_app = re.search(r"/static/app\.js\?v=(\w+)", html)
+    assert m_css and m_sfx and m_app
+    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261223auditfix"
+
+    # 2. Share->TM reads week_list before weeks fallback
+    assert "Array.isArray(s.week_list) ? s.week_list : Array.isArray(s.weeks) ? s.weeks : []" in js
+
+    # 3. Quick export sets plan source, collapses paste mode, and awaits preview refresh
+    quick_ics_idx = js.index('$("btnQuickExportIcs")?.addEventListener')
+    quick_ics_blk = js[quick_ics_idx : quick_ics_idx + 520]
+    assert 'state.calExport.source = "plan";' in quick_ics_blk
+    assert "state.calExport.pasteExpanded = false;" in quick_ics_blk
+    assert 'await refreshCalendarPreview("plan");' in quick_ics_blk
+
+    quick_gcal_idx = js.index('$("btnQuickExportGcal")?.addEventListener')
+    quick_gcal_blk = js[quick_gcal_idx : quick_gcal_idx + 600]
+    assert 'await refreshCalendarPreview("plan");' in quick_gcal_blk
+
+    # 4. GSI load failure clears gsiLoadPromise and removes failed <script>
+    gsi_idx = js.index("function loadGoogleGsiScript()")
+    gsi_blk = js[gsi_idx : gsi_idx + 1200]
+    assert "state.calExport.gsiLoadPromise = null;" in gsi_blk
+    assert "node.remove()" in gsi_blk
+
+    # 5. Paste toggle refreshes preview when collapsed
+    paste_idx = js.index('$("btnToggleCalPaste")?.addEventListener')
+    paste_blk = js[paste_idx : paste_idx + 300]
+    assert "else refreshCalendarPreview();" in paste_blk
+
+    # 6. Dot-hint helpers prevent stale dot leak on full rescan and retry
+    assert "function resetLoginModalTransientState(" in js
+    assert "function resolveLoginModalDotHint()" in js
+    assert "function resetWorkspaceTransientUiState()" in js
+    assert 'state.quickRefreshDotHint = state.workspaceMeta?.dot_dk_name || "";' in js
+    assert js.count("meta.onlyCodes?.length ? state.workspaceMeta?.dot_dk_name") == 2
+    assert "closeCoursePopover(true)" in js
+
+    # 7. #headerTermPill hides when missing meta and has no HK262 fallback
+    assert 'meta.dot_dk_name || meta.term || "HK262"' not in js
+    assert 'rawDot.replaceAll("_", " ")' in js
+
+    # 8. data-fees-pending cleared on invalid budget and current solve error
+    solve_idx = js.index("async function runSolve(")
+    solve_blk = js[solve_idx : solve_idx + 1500]
+    assert solve_blk.count("delete document.body.dataset.feesPending;") >= 2
+
+    # 9. Expanded Roadmap block auto-rechecks SAT once per (satSig, category)
+    assert 'let roadmapSatLastAutoKey = "";' in js
+    assert 'const autoKey = `${satSig}::${String(expBlk.category || "")}`;' in js
+    assert "triggerRoadmapBlockSatCheck(expBlk, false);" in js
+
+    # 10. Repair dialog guards optional origin?.isConnected and expired scan resets examSchedule
+    assert "if (origin?.isConnected && origin.getClientRects().length) origin.focus();" in js
+    assert js.count("if (!state.hasMybkSession && state.examSchedule) resetExamSchedule();") >= 2

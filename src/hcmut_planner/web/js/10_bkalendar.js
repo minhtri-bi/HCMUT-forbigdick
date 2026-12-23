@@ -1065,12 +1065,26 @@
       return state.calExport.gsiLoadPromise;
     }
     state.calExport.gsiLoadPromise = new Promise((resolve, reject) => {
+      const fail = (node, msg) => {
+        state.calExport.gsiLoadPromise = null;
+        if (node && typeof node.remove === "function") node.remove();
+        reject(new Error(msg));
+      };
       const existing = document.querySelector(`script[src="${GCAL_GSI_SCRIPT_URL}"]`);
       if (existing) {
-        existing.addEventListener("load", () => resolve(), { once: true });
-        existing.addEventListener("error", () => reject(new Error("Không thể tải Google Identity Services.")), {
-          once: true,
-        });
+        existing.addEventListener(
+          "load",
+          () => {
+            if (window.google?.accounts?.oauth2?.initTokenClient) resolve();
+            else fail(existing, "Google Identity Services chưa sẵn sàng.");
+          },
+          { once: true }
+        );
+        existing.addEventListener(
+          "error",
+          () => fail(existing, "Không thể tải Google Identity Services."),
+          { once: true }
+        );
         return;
       }
       const script = document.createElement("script");
@@ -1079,11 +1093,10 @@
       script.defer = true;
       script.onload = () => {
         if (window.google?.accounts?.oauth2?.initTokenClient) resolve();
-        else reject(new Error("Google Identity Services chưa sẵn sàng."));
+        else fail(script, "Google Identity Services chưa sẵn sàng.");
       };
       script.onerror = () => {
-        state.calExport.gsiLoadPromise = null;
-        reject(new Error("Không thể tải thư viện Google OAuth (kiểm tra kết nối mạng)."));
+        fail(script, "Không thể tải thư viện Google OAuth (kiểm tra kết nối mạng).");
       };
       document.head.appendChild(script);
     });
@@ -1103,16 +1116,17 @@
     if (state.calExport.pushing) return;
     const clientId = getEffectiveGcalClientId();
     if (!clientId) {
-      setCalGapiStatus(
-        "Chưa kết nối được Google Calendar — bạn có thể dùng Tải .ics hoặc GG ↗.",
-        "info"
-      );
+      const msg = "Chưa kết nối được Google Calendar — bạn có thể dùng Tải .ics hoặc GG ↗.";
+      setCalGapiStatus(msg, "info");
+      if (state.stageView !== "bkalendar") showToast(msg, "info");
       return;
     }
 
     const source = effectiveCalSource();
     if (source !== "dkmh_window" && !isCalendarExportReady()) {
-      setCalGapiStatus("Hãy xem lại phương án trước khi xuất.", "error");
+      const msg = "Hãy xem lại phương án trước khi xuất.";
+      setCalGapiStatus(msg, "error");
+      if (state.stageView !== "bkalendar") showToast(msg, "error");
       syncCalendarModalUi();
       return;
     }
@@ -1434,20 +1448,23 @@
     $("btnExportMenu").setAttribute("aria-expanded", String(open));
   });
 
-  $("btnQuickExportIcs")?.addEventListener("click", () => {
+  $("btnQuickExportIcs")?.addEventListener("click", async () => {
     closeExportMenuPopover();
-    const hasPlan = Boolean(state.result?.clusters?.length);
-    if (!hasPlan) {
+    if (!state.result?.clusters?.length) {
       showToast("Chưa có phương án xếp lịch nào để xuất.", "error");
       return;
+    }
+    state.calExport.source = "plan";
+    state.calExport.pasteExpanded = false;
+    if (!isCalendarExportReady({ source: "plan" })) {
+      await refreshCalendarPreview("plan");
     }
     downloadCalendarIcs({ source: "plan" }, $("btnExportMenu"));
   });
 
   $("btnQuickExportGcal")?.addEventListener("click", async () => {
     closeExportMenuPopover();
-    const hasPlan = Boolean(state.result?.clusters?.length);
-    if (!hasPlan) {
+    if (!state.result?.clusters?.length) {
       showToast("Chưa có phương án xếp lịch nào để xuất.", "error");
       return;
     }
@@ -1455,6 +1472,9 @@
     if (clientId) {
       state.calExport.source = "plan";
       state.calExport.pasteExpanded = false;
+      if (!isCalendarExportReady()) {
+        await refreshCalendarPreview("plan");
+      }
       showToast("Đang kết nối Google Calendar...");
       await pushToGoogleCalendarApi();
       return;
@@ -1587,6 +1607,7 @@
     state.calExport.pasteExpanded = !state.calExport.pasteExpanded;
     syncCalendarModalUi();
     if (state.calExport.pasteExpanded) $("inpCalPaste")?.focus();
+    else refreshCalendarPreview();
   });
 
   $("btnParseCalPaste")?.addEventListener("click", () => {

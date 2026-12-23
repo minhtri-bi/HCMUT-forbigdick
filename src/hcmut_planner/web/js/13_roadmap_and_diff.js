@@ -269,6 +269,7 @@
   }
 
   let roadmapExpandedCat = null;
+  let roadmapSatLastAutoKey = "";
   const ROADMAP_SAT_BATCH_SIZE = 8;
   const roadmapSatCache = new Map();
   const roadmapSatInFlight = new Map();
@@ -922,6 +923,7 @@
       const expandedIdx = blocks.findIndex((b) => String(b.category || "") === roadmapExpandedCat);
       if (roadmapExpandedCat && expandedIdx === -1) {
         roadmapExpandedCat = null;
+        roadmapSatLastAutoKey = "";
       }
       let cols = 1;
       try {
@@ -986,6 +988,16 @@
       });
       blocksEl.innerHTML = htmlParts.join("");
       blocksEl.classList.toggle("is-sparse", blocks.length === 1 && expandedIdx < 0);
+      if (expandedIdx >= 0 && state.stageView === "roadmap") {
+        const expBlk = blocks[expandedIdx];
+        const autoKey = `${satSig}::${String(expBlk.category || "")}`;
+        if (roadmapSatLastAutoKey !== autoKey) {
+          roadmapSatLastAutoKey = autoKey;
+          triggerRoadmapBlockSatCheck(expBlk, false);
+        }
+      } else {
+        roadmapSatLastAutoKey = "";
+      }
     }
 
     const courseNameByCode = new Map();

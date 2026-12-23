@@ -687,7 +687,7 @@
       if (dialog.open || !view) return;
       const { origin, code } = view;
       view = null;
-      if (origin.isConnected && origin.getClientRects().length) origin.focus();
+      if (origin?.isConnected && origin.getClientRects().length) origin.focus();
       else {
         const selector = `[data-course-code="${CSS.escape(code)}"]`;
         const button = [...document.querySelectorAll(`#timetableGrid ${selector}, #mobileAgendaList ${selector}`)]
@@ -791,6 +791,39 @@
   })();
 
   /* ---- API Flows ---- */
+  function resetLoginModalTransientState({ keepAccountSwitch = false } = {}) {
+    if (!keepAccountSwitch) state.forceAccountSwitch = false;
+    state.loginContext = "default";
+    state.quickRefreshCodes = [];
+    state.quickRefreshDotHint = "";
+    state.tkbOnlyScan = false;
+    if ($("inpDotHint")) $("inpDotHint").value = "";
+    if ($("quickRefreshBanner")) $("quickRefreshBanner").hidden = true;
+    if ($("loginFormError")) $("loginFormError").hidden = true;
+  }
+
+  function resolveLoginModalDotHint() {
+    return (
+      String($("inpDotHint")?.value || "").trim() ||
+      (state.quickRefreshCodes.length ? state.quickRefreshDotHint || "" : "")
+    );
+  }
+
+  function resetWorkspaceTransientUiState() {
+    state.selectedRank = 1;
+    state.pinnedCodes.clear();
+    state.excludedCodes.clear();
+    state.forceIncludeCodes.clear();
+    state.lockedGroups = {};
+    state.blockedSections = [];
+    state.anchorPlanCourses = [];
+    state.anchorMode = "none";
+    resetVariantState();
+    state.gpa.initializedKey = null;
+    state.smartProfileDismissed = false;
+    if (state.examSchedule && typeof resetExamSchedule === "function") resetExamSchedule();
+  }
+
   function handleSessionExpired(onlyCodes = [], tkbOnly = false) {
     const retryCodes = Array.isArray(onlyCodes) ? [...onlyCodes] : [];
     const loginModal = $("loginModal");
@@ -814,6 +847,7 @@
     if (tkbOnly) {
       state.tkbOnlyScan = true;
       state.quickRefreshCodes = [];
+      state.quickRefreshDotHint = "";
       const bannerEl = $("quickRefreshBanner");
       if (bannerEl) {
         bannerEl.hidden = false;
@@ -822,13 +856,11 @@
     } else if (retryCodes.length) {
       state.tkbOnlyScan = false;
       state.quickRefreshCodes = retryCodes;
+      state.quickRefreshDotHint = state.workspaceMeta?.dot_dk_name || "";
       const bannerEl = $("quickRefreshBanner");
       if (bannerEl) {
         bannerEl.hidden = false;
         bannerEl.textContent = `Tự quét lại sĩ số cho ${retryCodes.length} môn sau khi đăng nhập.`;
-      }
-      if ($("inpDotHint") && !($("inpDotHint").value || "").trim() && state.workspaceMeta?.dot_dk_name) {
-        $("inpDotHint").value = state.workspaceMeta.dot_dk_name;
       }
     }
     if ($("loginFormError")) $("loginFormError").hidden = true;
@@ -875,6 +907,7 @@
     if (data.has_cache !== undefined) state.hasCache = Boolean(data.has_cache);
     if (data.has_mybk_session !== undefined) {
       state.hasMybkSession = Boolean(data.has_mybk_session);
+      if (!state.hasMybkSession && state.examSchedule) resetExamSchedule();
     }
     if (data.mybk_session_age_seconds !== undefined) {
       state.mybkSessionAgeSeconds =
@@ -1502,6 +1535,7 @@
       const isExpired = String(scan.error || "").includes("SESSION_EXPIRED");
       if (isExpired) {
         state.hasMybkSession = false;
+        if (state.examSchedule) resetExamSchedule();
         state.mybkSessionAgeSeconds = null;
         state.studentName = "";
         state.forceAccountSwitch = true;

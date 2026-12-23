@@ -5613,21 +5613,15 @@
       renderRankModeOptions(res.plan_ranking_modes, state.filter?.rank_mode);
     }
 
+    const pillEl = $("headerTermPill"), dotListEl = $("dotHintList");
     if (meta) {
-      const termLabel = (meta.dot_dk_name || meta.term || "HK262").replace("_", " ");
-      $("headerTermPill").hidden = false;
-      $("headerTermPill").textContent = termLabel;
+      const rawDot = meta.dot_dk_name || meta.term || "";
       const availDots = Array.isArray(meta.available_dots) ? meta.available_dots : [];
-      $("headerTermPill").title = availDots.length
-        ? `Đợt ĐK đã quét: ${meta.dot_dk_name || meta.term} (các đợt phát hiện: ${availDots.join(", ")})`
-        : `Đợt ĐK đã quét: ${meta.dot_dk_name || meta.term}`;
+      pillEl.hidden = !rawDot;
+      pillEl.textContent = rawDot ? rawDot.replaceAll("_", " ") : "";
+      pillEl.title = rawDot ? `Đợt ĐK đã quét: ${rawDot}${availDots.length ? ` (các đợt phát hiện: ${availDots.join(", ")})` : ""}` : "";
       renderRegistrationWindow(meta);
-      const dotListEl = $("dotHintList");
-      if (dotListEl) {
-        dotListEl.innerHTML = availDots
-          .map((d) => `<option value="${escapeHtml(d)}"></option>`)
-          .join("");
-      }
+      if (dotListEl) dotListEl.innerHTML = availDots.map((d) => `<option value="${escapeHtml(d)}"></option>`).join("");
       const audit = meta.scan_audit;
       if ($("roBadge")) {
         const blockedCnt = Number(audit?.blocked_requests || 0);
@@ -5641,7 +5635,7 @@
             ? `Chỉ đọc: ${audit.allowed_requests} yêu cầu đọc / ${blockedCnt} bị chặn${blockedNote}`
             : "Khóa 100% chế độ chỉ đọc — không bao giờ tự bấm ĐKMH";
       }
-    }
+    } else { pillEl.hidden = true; pillEl.textContent = ""; if (dotListEl) dotListEl.innerHTML = ""; }
 
     // Compact Profile Pill & Popover
     const sp = res.student_profile || null;
@@ -6701,7 +6695,7 @@
     const summer = state.result?.term_policy?.kind === "summer";
     if (summer) {
       invalidateSummerPrices();
-      if (!budgetInputValid()) return;
+      if (!budgetInputValid()) { delete document.body.dataset.feesPending; return; }
     }
     clearTimeout(state.solveDebounceTimer);
     state.solveDebounceTimer = null;
@@ -6729,6 +6723,7 @@
       }
     } catch (err) {
       if (isCurrent()) {
+        delete document.body.dataset.feesPending;
         $("solveErrorBanner").hidden = false;
         $("solveErrorBanner").textContent = `Lỗi xếp lịch: ${err.message}`;
         showToast(`Lỗi xếp lịch: ${err.message}`, "error");
@@ -8936,9 +8931,9 @@
           day: Number(s.day),
           start: Number(s.start),
           end: Number(s.end),
-          weeks: Array.isArray(s.weeks)
-            ? s.weeks.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 1 && n <= 53)
-            : [],
+          weeks: (Array.isArray(s.week_list) ? s.week_list : Array.isArray(s.weeks) ? s.weeks : [])
+            .map((v) => Number(v))
+            .filter((n) => Number.isInteger(n) && n >= 1 && n <= 53),
         }))
         .filter(
           (s) =>
@@ -9324,9 +9319,7 @@
           bannerEl.textContent = `Quét lại sĩ số cho ${codes.length} môn (PA #${plan.rank}).`;
         }
         state.loginContext = "local_cache_quick";
-        if ($("inpDotHint") && state.workspaceMeta?.dot_dk_name) {
-          $("inpDotHint").value = state.workspaceMeta.dot_dk_name;
-        }
+        state.quickRefreshDotHint = state.workspaceMeta?.dot_dk_name || "";
         $("loginFormError").hidden = true;
         applyDeploymentModeUi();
         openModal(
@@ -13848,7 +13841,7 @@
       if (dialog.open || !view) return;
       const { origin, code } = view;
       view = null;
-      if (origin.isConnected && origin.getClientRects().length) origin.focus();
+      if (origin?.isConnected && origin.getClientRects().length) origin.focus();
       else {
         const selector = `[data-course-code="${CSS.escape(code)}"]`;
         const button = [...document.querySelectorAll(`#timetableGrid ${selector}, #mobileAgendaList ${selector}`)]
@@ -13952,6 +13945,39 @@
   })();
 
   /* ---- API Flows ---- */
+  function resetLoginModalTransientState({ keepAccountSwitch = false } = {}) {
+    if (!keepAccountSwitch) state.forceAccountSwitch = false;
+    state.loginContext = "default";
+    state.quickRefreshCodes = [];
+    state.quickRefreshDotHint = "";
+    state.tkbOnlyScan = false;
+    if ($("inpDotHint")) $("inpDotHint").value = "";
+    if ($("quickRefreshBanner")) $("quickRefreshBanner").hidden = true;
+    if ($("loginFormError")) $("loginFormError").hidden = true;
+  }
+
+  function resolveLoginModalDotHint() {
+    return (
+      String($("inpDotHint")?.value || "").trim() ||
+      (state.quickRefreshCodes.length ? state.quickRefreshDotHint || "" : "")
+    );
+  }
+
+  function resetWorkspaceTransientUiState() {
+    state.selectedRank = 1;
+    state.pinnedCodes.clear();
+    state.excludedCodes.clear();
+    state.forceIncludeCodes.clear();
+    state.lockedGroups = {};
+    state.blockedSections = [];
+    state.anchorPlanCourses = [];
+    state.anchorMode = "none";
+    resetVariantState();
+    state.gpa.initializedKey = null;
+    state.smartProfileDismissed = false;
+    if (state.examSchedule && typeof resetExamSchedule === "function") resetExamSchedule();
+  }
+
   function handleSessionExpired(onlyCodes = [], tkbOnly = false) {
     const retryCodes = Array.isArray(onlyCodes) ? [...onlyCodes] : [];
     const loginModal = $("loginModal");
@@ -13975,6 +14001,7 @@
     if (tkbOnly) {
       state.tkbOnlyScan = true;
       state.quickRefreshCodes = [];
+      state.quickRefreshDotHint = "";
       const bannerEl = $("quickRefreshBanner");
       if (bannerEl) {
         bannerEl.hidden = false;
@@ -13983,13 +14010,11 @@
     } else if (retryCodes.length) {
       state.tkbOnlyScan = false;
       state.quickRefreshCodes = retryCodes;
+      state.quickRefreshDotHint = state.workspaceMeta?.dot_dk_name || "";
       const bannerEl = $("quickRefreshBanner");
       if (bannerEl) {
         bannerEl.hidden = false;
         bannerEl.textContent = `Tự quét lại sĩ số cho ${retryCodes.length} môn sau khi đăng nhập.`;
-      }
-      if ($("inpDotHint") && !($("inpDotHint").value || "").trim() && state.workspaceMeta?.dot_dk_name) {
-        $("inpDotHint").value = state.workspaceMeta.dot_dk_name;
       }
     }
     if ($("loginFormError")) $("loginFormError").hidden = true;
@@ -14036,6 +14061,7 @@
     if (data.has_cache !== undefined) state.hasCache = Boolean(data.has_cache);
     if (data.has_mybk_session !== undefined) {
       state.hasMybkSession = Boolean(data.has_mybk_session);
+      if (!state.hasMybkSession && state.examSchedule) resetExamSchedule();
     }
     if (data.mybk_session_age_seconds !== undefined) {
       state.mybkSessionAgeSeconds =
@@ -14663,6 +14689,7 @@
       const isExpired = String(scan.error || "").includes("SESSION_EXPIRED");
       if (isExpired) {
         state.hasMybkSession = false;
+        if (state.examSchedule) resetExamSchedule();
         state.mybkSessionAgeSeconds = null;
         state.studentName = "";
         state.forceAccountSwitch = true;
@@ -17647,12 +17674,7 @@
   });
 
   $("btnOpenLogin").addEventListener("click", (e) => {
-    state.forceAccountSwitch = false;
-    state.loginContext = "default";
-    state.quickRefreshCodes = [];
-    state.tkbOnlyScan = false;
-    if ($("quickRefreshBanner")) $("quickRefreshBanner").hidden = true;
-    $("loginFormError").hidden = true;
+    resetLoginModalTransientState();
     applyDeploymentModeUi();
     openModal(
       $("loginModal"),
@@ -17671,7 +17693,7 @@
       username: "",
       password: "",
       headless: true,
-      targetDotHint: $("inpDotHint").value,
+      targetDotHint: resolveLoginModalDotHint(),
       onlyCodes: state.quickRefreshCodes,
       extraCodes: parseExtraCourseCodesInput($("inpScanExtraCodes")?.value || ""),
       tkbOnly: state.tkbOnlyScan,
@@ -17682,6 +17704,7 @@
   });
 
   $("btnSwitchAccount")?.addEventListener("click", () => {
+    resetLoginModalTransientState({ keepAccountSwitch: true });
     state.forceAccountSwitch = true;
     applyDeploymentModeUi();
     $("inpMybkUser")?.focus();
@@ -17981,7 +18004,7 @@
         username: "",
         password: "",
         headless: true,
-        targetDotHint: $("inpDotHint").value,
+        targetDotHint: resolveLoginModalDotHint(),
         onlyCodes: state.quickRefreshCodes,
         extraCodes,
         tkbOnly: state.tkbOnlyScan,
@@ -17996,7 +18019,7 @@
       username: $("inpMybkUser").value,
       password: $("inpMybkPass").value,
       headless: $("chkHeadless").checked,
-      targetDotHint: $("inpDotHint").value,
+      targetDotHint: resolveLoginModalDotHint(),
       onlyCodes: state.quickRefreshCodes,
       extraCodes,
       tkbOnly: state.tkbOnlyScan,
@@ -18041,7 +18064,7 @@
       username: "",
       password: "",
       headless: false,
-      targetDotHint: meta.targetDotHint || state.workspaceMeta?.dot_dk_name || "",
+      targetDotHint: meta.targetDotHint || (meta.onlyCodes?.length ? state.workspaceMeta?.dot_dk_name || "" : ""),
       onlyCodes: Array.isArray(meta.onlyCodes) ? meta.onlyCodes : [],
       extraCodes: Array.isArray(meta.extraCodes) ? meta.extraCodes : [],
       tkbOnly: Boolean(meta.tkbOnly),
@@ -18061,7 +18084,7 @@
         username: "",
         password: "",
         headless: true,
-        targetDotHint: meta.targetDotHint || state.workspaceMeta?.dot_dk_name || "",
+        targetDotHint: meta.targetDotHint || (meta.onlyCodes?.length ? state.workspaceMeta?.dot_dk_name || "" : ""),
         onlyCodes: Array.isArray(meta.onlyCodes) ? meta.onlyCodes : [],
         extraCodes: Array.isArray(meta.extraCodes) ? meta.extraCodes : [],
         tkbOnly: Boolean(meta.tkbOnly),
@@ -18256,7 +18279,8 @@
     scheduleAutoSolve(0);
   });
   $("inpMaxD1Edits").addEventListener("input", () => {
-    $("chkKeepD1").checked = Number($("inpMaxD1Edits").value) === 0;
+    const raw = $("inpMaxD1Edits").value.trim(); if (!raw) return;
+    $("chkKeepD1").checked = Number(raw) === 0;
     syncDrawerUi(readFilterFromControls());
     scheduleAutoSolve(300);
   });
@@ -18459,17 +18483,7 @@
       const text = await file.text();
       const parsed = JSON.parse(text);
       await apiPost("/api/workspace/load", { source: "json", workspace: parsed });
-      state.selectedRank = 1;
-      state.pinnedCodes.clear();
-      state.excludedCodes.clear();
-      state.forceIncludeCodes.clear();
-      state.lockedGroups = {};
-      state.blockedSections = [];
-      state.anchorPlanCourses = [];
-      state.anchorMode = "none";
-      resetVariantState();
-      state.gpa.initializedKey = null;
-      state.smartProfileDismissed = false;
+      resetWorkspaceTransientUiState();
       closeModal($("loginModal"), false);
       await refreshState();
       applyBkalAutoDefaults(true);
@@ -19035,7 +19049,7 @@
     sfx()?.playToggle(willOpen);
   });
 
-  $("btnCloseCoursePop").addEventListener("click", closeCoursePopover);
+  $("btnCloseCoursePop").addEventListener("click", () => closeCoursePopover(true));
 
   $("solveErrorBanner").addEventListener("click", (e) => {
     const recBtn = e.target.closest("[data-recover]");
@@ -20273,12 +20287,26 @@
       return state.calExport.gsiLoadPromise;
     }
     state.calExport.gsiLoadPromise = new Promise((resolve, reject) => {
+      const fail = (node, msg) => {
+        state.calExport.gsiLoadPromise = null;
+        if (node && typeof node.remove === "function") node.remove();
+        reject(new Error(msg));
+      };
       const existing = document.querySelector(`script[src="${GCAL_GSI_SCRIPT_URL}"]`);
       if (existing) {
-        existing.addEventListener("load", () => resolve(), { once: true });
-        existing.addEventListener("error", () => reject(new Error("Không thể tải Google Identity Services.")), {
-          once: true,
-        });
+        existing.addEventListener(
+          "load",
+          () => {
+            if (window.google?.accounts?.oauth2?.initTokenClient) resolve();
+            else fail(existing, "Google Identity Services chưa sẵn sàng.");
+          },
+          { once: true }
+        );
+        existing.addEventListener(
+          "error",
+          () => fail(existing, "Không thể tải Google Identity Services."),
+          { once: true }
+        );
         return;
       }
       const script = document.createElement("script");
@@ -20287,11 +20315,10 @@
       script.defer = true;
       script.onload = () => {
         if (window.google?.accounts?.oauth2?.initTokenClient) resolve();
-        else reject(new Error("Google Identity Services chưa sẵn sàng."));
+        else fail(script, "Google Identity Services chưa sẵn sàng.");
       };
       script.onerror = () => {
-        state.calExport.gsiLoadPromise = null;
-        reject(new Error("Không thể tải thư viện Google OAuth (kiểm tra kết nối mạng)."));
+        fail(script, "Không thể tải thư viện Google OAuth (kiểm tra kết nối mạng).");
       };
       document.head.appendChild(script);
     });
@@ -20311,16 +20338,17 @@
     if (state.calExport.pushing) return;
     const clientId = getEffectiveGcalClientId();
     if (!clientId) {
-      setCalGapiStatus(
-        "Chưa kết nối được Google Calendar — bạn có thể dùng Tải .ics hoặc GG ↗.",
-        "info"
-      );
+      const msg = "Chưa kết nối được Google Calendar — bạn có thể dùng Tải .ics hoặc GG ↗.";
+      setCalGapiStatus(msg, "info");
+      if (state.stageView !== "bkalendar") showToast(msg, "info");
       return;
     }
 
     const source = effectiveCalSource();
     if (source !== "dkmh_window" && !isCalendarExportReady()) {
-      setCalGapiStatus("Hãy xem lại phương án trước khi xuất.", "error");
+      const msg = "Hãy xem lại phương án trước khi xuất.";
+      setCalGapiStatus(msg, "error");
+      if (state.stageView !== "bkalendar") showToast(msg, "error");
       syncCalendarModalUi();
       return;
     }
@@ -20642,20 +20670,23 @@
     $("btnExportMenu").setAttribute("aria-expanded", String(open));
   });
 
-  $("btnQuickExportIcs")?.addEventListener("click", () => {
+  $("btnQuickExportIcs")?.addEventListener("click", async () => {
     closeExportMenuPopover();
-    const hasPlan = Boolean(state.result?.clusters?.length);
-    if (!hasPlan) {
+    if (!state.result?.clusters?.length) {
       showToast("Chưa có phương án xếp lịch nào để xuất.", "error");
       return;
+    }
+    state.calExport.source = "plan";
+    state.calExport.pasteExpanded = false;
+    if (!isCalendarExportReady({ source: "plan" })) {
+      await refreshCalendarPreview("plan");
     }
     downloadCalendarIcs({ source: "plan" }, $("btnExportMenu"));
   });
 
   $("btnQuickExportGcal")?.addEventListener("click", async () => {
     closeExportMenuPopover();
-    const hasPlan = Boolean(state.result?.clusters?.length);
-    if (!hasPlan) {
+    if (!state.result?.clusters?.length) {
       showToast("Chưa có phương án xếp lịch nào để xuất.", "error");
       return;
     }
@@ -20663,6 +20694,9 @@
     if (clientId) {
       state.calExport.source = "plan";
       state.calExport.pasteExpanded = false;
+      if (!isCalendarExportReady()) {
+        await refreshCalendarPreview("plan");
+      }
       showToast("Đang kết nối Google Calendar...");
       await pushToGoogleCalendarApi();
       return;
@@ -20795,6 +20829,7 @@
     state.calExport.pasteExpanded = !state.calExport.pasteExpanded;
     syncCalendarModalUi();
     if (state.calExport.pasteExpanded) $("inpCalPaste")?.focus();
+    else refreshCalendarPreview();
   });
 
   $("btnParseCalPaste")?.addEventListener("click", () => {
@@ -24042,6 +24077,7 @@
   }
 
   let roadmapExpandedCat = null;
+  let roadmapSatLastAutoKey = "";
   const ROADMAP_SAT_BATCH_SIZE = 8;
   const roadmapSatCache = new Map();
   const roadmapSatInFlight = new Map();
@@ -24695,6 +24731,7 @@
       const expandedIdx = blocks.findIndex((b) => String(b.category || "") === roadmapExpandedCat);
       if (roadmapExpandedCat && expandedIdx === -1) {
         roadmapExpandedCat = null;
+        roadmapSatLastAutoKey = "";
       }
       let cols = 1;
       try {
@@ -24759,6 +24796,16 @@
       });
       blocksEl.innerHTML = htmlParts.join("");
       blocksEl.classList.toggle("is-sparse", blocks.length === 1 && expandedIdx < 0);
+      if (expandedIdx >= 0 && state.stageView === "roadmap") {
+        const expBlk = blocks[expandedIdx];
+        const autoKey = `${satSig}::${String(expBlk.category || "")}`;
+        if (roadmapSatLastAutoKey !== autoKey) {
+          roadmapSatLastAutoKey = autoKey;
+          triggerRoadmapBlockSatCheck(expBlk, false);
+        }
+      } else {
+        roadmapSatLastAutoKey = "";
+      }
     }
 
     const courseNameByCode = new Map();

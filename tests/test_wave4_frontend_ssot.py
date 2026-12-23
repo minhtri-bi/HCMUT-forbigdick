@@ -510,6 +510,10 @@ const mockFetch = async (url, init = {}) => {
 
 const dom = {
   btnPushGcalApi: { disabled: false },
+  btnDownloadCalIcs: { disabled: false },
+  calPaneExam: { hidden: true },
+  calExportActions: { hidden: false },
+  btnBkalAddCustomBlock: { hidden: false },
   calGapiStatus: { hidden: true, textContent: "", innerHTML: "", className: "" },
   inpCalSemester: { value: "HK262" },
   inpCalName: { value: "TKB HK262 — BK Plan" },
@@ -544,7 +548,7 @@ const sandbox = {
       },
     },
   },
-  document: { querySelector: () => null, createElement: () => ({}), head: { appendChild: () => {} } },
+  document: { querySelector: () => null, querySelectorAll: () => [], createElement: () => ({}), head: { appendChild: () => {} } },
   localStorage: {
     getItem: (k) => (storage.has(k) ? storage.get(k) : null),
     setItem: (k, v) => storage.set(k, String(v)),
@@ -562,6 +566,7 @@ const sandbox = {
   getSelectedPlan: () => ({ rank: 1, variant_index: 1, total_credits: 15, steps: [] }),
   getSelectedVariantIndex: () => 1,
   getCustomCalendarBlocksPayload: () => [],
+  buildDkmhGcalUrlForPlan: () => "",
   state: {
     googleClientId: "test-client-id.apps.googleusercontent.com",
     activeTerm: "HK262",
