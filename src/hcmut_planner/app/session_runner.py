@@ -19,6 +19,7 @@ from typing import Any, Literal
 from urllib.error import HTTPError, URLError
 
 from ..catalog.demo import build_demo_extra_course_and_sections
+from ..domain.calendar_math import format_semester_label, parse_semester_number
 from ..domain.grade import is_grade_passed
 from ..domain.models import (
     CustomBusySlot,
@@ -341,7 +342,16 @@ class MybkSessionRunner:
             or not self.has_mybk_session()
         ):
             raise StaleWorkspaceError()
-        events = tuple(e for e in self._exams if e.term == semester and e.kind == kind)
+        target_sem_num = parse_semester_number(semester, default=0)
+        target_term = (
+            format_semester_label(target_sem_num) if target_sem_num else semester.strip().upper()
+        )
+        events = tuple(
+            e
+            for e in self._exams
+            if format_semester_label(parse_semester_number(e.term, default=0)) == target_term
+            and e.kind == kind
+        )
         if not events:
             raise ValueError("Không có ca thi cho học kỳ và loại thi đã chọn.")
         return events
@@ -566,7 +576,7 @@ class MybkSessionRunner:
                 fetch_fn = quick_fetch_extra_courses_via_http
                 extra_kwargs: dict[str, Any] = {
                     "storage_state": storage_snap,
-                    "target_dot_hint": ws.dot_dk_name or "",
+                    "target_dot_hint": ws.term or "",
                     "session_out": fresh_session_box,
                 }
                 if _fn_accepts_kwarg(fetch_fn, "mybk_health"):

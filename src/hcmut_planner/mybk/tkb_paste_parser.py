@@ -274,7 +274,7 @@ def parse_tkb_rows_from_tables(
     """Extract structured ``TkbCalendarRow`` entries from MyBK DOM HTML tables."""
     active_term_raw = ""
     target_sem: int | None = None
-    m_cur = re.search(r"(20\d{2}[123])\s*-[^\n]*\(Hiện hành\)", page_text, re.IGNORECASE)
+    m_cur = re.search(r"(?<!\d)(20\d{2}[123])[^\n]*\(Hiện hành\)", page_text, re.IGNORECASE)
     if m_cur:
         active_term_raw = m_cur.group(1)
         parsed_cur = parse_semester_number(active_term_raw, default=-1)

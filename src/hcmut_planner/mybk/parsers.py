@@ -31,6 +31,23 @@ from ..domain.schedule import (
     parse_week_mask,
 )
 from ..domain.text import fold_vi, norm_alnum
+from .dot_selection import (
+    _DKMH_DT_RE,  # noqa: F401
+    _DOT_CODE_WITH_ROUND_RE,  # noqa: F401
+    _DOT_ONCLICK_RE,  # noqa: F401
+    _DOT_TERM_ONLY_RE,  # noqa: F401
+    _DOT_VI_ROUND_RE,  # noqa: F401
+    _extract_hocky_ids,  # noqa: F401
+    _extract_real_hocky_ids,  # noqa: F401
+    _normalize_optional_term,
+    _normalize_term_code,  # noqa: F401
+    extract_dot_dk_code,  # noqa: F401
+    parse_dkmh_dot_list_html,  # noqa: F401
+    parse_dkmh_schedule_window,  # noqa: F401
+    parse_dkmh_semester_map,  # noqa: F401
+    parse_dot_dk_key,  # noqa: F401
+    select_latest_dkmh_dot,  # noqa: F401
+)
 from .offering_evidence import (
     BILLABLE_HEADERS,
     BILLABLE_KEYS,
@@ -107,9 +124,12 @@ def _exam_rows(rows: Iterable[dict[str, Any]], term_hint: str) -> tuple[list[Exa
     warnings: list[str] = []
     for raw in rows:
         values = {
-            norm_alnum(k).replace(" ", ""): str(v).strip()
+            norm_alnum(k).replace(" ", ""): (
+                str(int(v)) if isinstance(v, float) and v.is_integer() else str(v).strip()
+            )
             for k, v in raw.items()
-            if isinstance(v, (str, int)) and not isinstance(v, bool)
+            if (isinstance(v, (str, int)) or (isinstance(v, float) and math.isfinite(v)))
+            and not isinstance(v, bool)
         }
         row = {
             field: next((values[key] for key in keys if values.get(key)), "")
@@ -129,9 +149,11 @@ def _exam_rows(rows: Iterable[dict[str, Any]], term_hint: str) -> tuple[list[Exa
             continue
         term = row["term"]
         if term in {"1", "2", "3"}:
-            year = values.get("namhoc", "")
-            if re.fullmatch(r"20\d{2}", year):
-                term = year + term
+            year_match = re.fullmatch(
+                r"(20\d{2})(?:\s*[-–]\s*20\d{2})?", values.get("namhoc", "").strip()
+            )
+            if year_match:
+                term = year_match.group(1) + term
             elif term_hint.endswith(term):
                 term = term_hint
         semester = parse_semester_number(term or term_hint, default=0)
@@ -523,238 +545,6 @@ def _parse_registration_evidence(
             demand[code] = tuple(labels)
             registered.setdefault(code, "")
     return registered, demand
-
-
-_DOT_CODE_WITH_ROUND_RE = re.compile(
-    r"\b((?:HK)?(?:\d{4}|\d{2})[123])\s*[_-]\s*([A-Za-zÀ-Ỹà-ỹ]{0,6}\d*|[A-Za-zÀ-Ỹà-ỹ]{1,6})\b",
-    re.IGNORECASE,
-)
-_DOT_VI_ROUND_RE = re.compile(
-    r"\b((?:HK)?(?:\d{4}|\d{2})[123])\s*[-–:]\s*(?:đợt\s*(?:đăng\s*ký\s*)?(\d+)|hiệu\s*chỉnh|bổ\s*sung)",
-    re.IGNORECASE,
-)
-_DOT_TERM_ONLY_RE = re.compile(r"\b((?:HK)?(?:\d{4}|\d{2})[123])\b", re.IGNORECASE)
-_DOT_ONCLICK_RE = re.compile(
-    r"getLichDangKyByDotDKId\s*\(\s*this\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([^,]+)\s*,\s*'([^']*)'"
-)
-
-
-def _normalize_term_code(raw_term: str) -> str:
-    """Normalize '262', 'HK262', '20262', 'HK20262' into canonical 'HK262'."""
-    cleaned = raw_term.strip().upper().removeprefix("HK")
-    if len(cleaned) == 5 and cleaned.startswith("20"):
-        cleaned = cleaned[2:]
-    return f"HK{cleaned}"
-
-
-def extract_dot_dk_code(text: str, fallback_hk_id: str = "") -> tuple[str, str]:
-    """Extract normalized (dot_code, term_code) such as ('HK262_D2', 'HK262') from row text."""
-    m_vi = _DOT_VI_ROUND_RE.search(text)
-    if m_vi:
-        term_code = _normalize_term_code(m_vi.group(1))
-        matched_low = m_vi.group(0).lower()
-        if m_vi.group(2):
-            return f"{term_code}_D{m_vi.group(2)}", term_code
-        if "hiệu" in matched_low or "hieu" in matched_low:
-            return f"{term_code}_HC", term_code
-        if "bổ" in matched_low or "bo" in matched_low:
-            return f"{term_code}_BS", term_code
-    m_full = _DOT_CODE_WITH_ROUND_RE.search(text)
-    if m_full:
-        term_code = _normalize_term_code(m_full.group(1))
-        suffix = m_full.group(2).strip().upper()
-        if suffix:
-            return f"{term_code}_{suffix}", term_code
-        return term_code, term_code
-    m_term = _DOT_TERM_ONLY_RE.search(text)
-    if m_term:
-        term_code = _normalize_term_code(m_term.group(1))
-        return term_code, term_code
-    fb = f"HK_{fallback_hk_id}" if fallback_hk_id else "HK_UNKNOWN"
-    return fb, fb
-
-
-def parse_dot_dk_key(label: str) -> tuple[int, int, int, int]:
-    """Return chronological sort key (year, semester, round_phase, round_num) for <term>_<round>."""
-    upper = label.strip().upper()
-    m = _DOT_CODE_WITH_ROUND_RE.search(upper)
-    suffix = ""
-    if m:
-        raw_term = m.group(1).removeprefix("HK")
-        suffix = m.group(2).strip().upper()
-    else:
-        m_t = _DOT_TERM_ONLY_RE.search(upper)
-        if not m_t:
-            return (0, 0, 0, 0)
-        raw_term = m_t.group(1).removeprefix("HK")
-
-    sem = int(raw_term[-1])
-    year_raw = int(raw_term[:-1])
-    year = year_raw if year_raw >= 2000 else 2000 + year_raw
-
-    if not suffix:
-        return (year, sem, 0, 0)
-    m_num = re.search(r"(\d+)", suffix)
-    r_num = int(m_num.group(1)) if m_num else 1
-    if "BS" in suffix:
-        phase = 3
-    elif "HC" in suffix:
-        phase = 2
-    elif suffix.startswith(("D", "DOT", "DK")) or suffix.isdigit():
-        phase = 1
-    else:
-        phase = 1
-    return (year, sem, phase, r_num)
-
-
-def parse_dkmh_dot_list_html(hoc_ky_id: str, html: str) -> list[dict[str, Any]]:
-    """Parse every registration round row from MyBK getDanhSachDotDK.action HTML."""
-    soup = BeautifulSoup(html, "html.parser")
-    page_text = soup.get_text(" ", strip=True)
-    dots: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
-
-    for elem in soup.find_all(onclick=True):
-        onclick = str(elem.get("onclick") or "")
-        m = _DOT_ONCLICK_RE.search(onclick)
-        if not m:
-            continue
-        hv_id, dot_id, khong_dk_raw, ly_do = m.groups()
-        key_pair = (dot_id, hv_id)
-        if key_pair in seen:
-            continue
-        seen.add(key_pair)
-        row_node = elem if elem.name == "tr" else (elem.find_parent("tr") or elem)
-        row_text = row_node.get_text(" ", strip=True)
-        dot_code, term_code = extract_dot_dk_code(row_text, hoc_ky_id)
-        if dot_code.startswith("HK_"):
-            dot_code, term_code = extract_dot_dk_code(page_text, hoc_ky_id)
-        is_open = khong_dk_raw.strip().lower() in {"false", "0", ""}
-        dots.append(
-            {
-                "hoc_ky_id": hoc_ky_id,
-                "hv_id": hv_id,
-                "dot_id": dot_id,
-                "dot_code": dot_code,
-                "term_code": term_code,
-                "is_open": is_open,
-                "reason": ly_do.strip(),
-                "label": row_text or dot_code,
-                "sort_key": (*parse_dot_dk_key(dot_code), int(is_open), int(dot_id)),
-            }
-        )
-
-    # Regex fallback if onclick handlers appeared outside standard parsed HTML elements.
-    if not dots:
-        for m in _DOT_ONCLICK_RE.finditer(html):
-            hv_id, dot_id, khong_dk_raw, ly_do = m.groups()
-            key_pair = (dot_id, hv_id)
-            if key_pair in seen:
-                continue
-            seen.add(key_pair)
-            snippet = html[max(0, m.start() - 120) : min(len(html), m.end() + 220)]
-            snippet_text = BeautifulSoup(snippet, "html.parser").get_text(" ", strip=True)
-            dot_code, term_code = extract_dot_dk_code(snippet_text, hoc_ky_id)
-            if dot_code.startswith("HK_"):
-                dot_code, term_code = extract_dot_dk_code(page_text, hoc_ky_id)
-            is_open = khong_dk_raw.strip().lower() in {"false", "0", ""}
-            dots.append(
-                {
-                    "hoc_ky_id": hoc_ky_id,
-                    "hv_id": hv_id,
-                    "dot_id": dot_id,
-                    "dot_code": dot_code,
-                    "term_code": term_code,
-                    "is_open": is_open,
-                    "reason": ly_do.strip(),
-                    "label": snippet_text or dot_code,
-                    "sort_key": (*parse_dot_dk_key(dot_code), int(is_open), int(dot_id)),
-                }
-            )
-    return dots
-
-
-_DKMH_DT_RE = re.compile(
-    r"(?P<dmy1>\d{1,2}/\d{1,2}/\d{4})\s+(?P<hm1>\d{1,2}:\d{2})(?::\d{2})?"
-    r"|(?P<hm2>\d{1,2}:\d{2})(?::\d{2})?\s+(?P<dmy2>\d{1,2}/\d{1,2}/\d{4})"
-    r"|(?P<y3>\d{4})-(?P<m3>\d{2})-(?P<d3>\d{2})[ T](?P<hm3>\d{1,2}:\d{2})(?::\d{2})?"
-)
-
-
-def parse_dkmh_schedule_window(html_or_text: str) -> tuple[str, str]:
-    """Extract (start, end) Vietnamese MyBK registration timestamps from getLichDangKy or dot row."""
-    if not html_or_text:
-        return "", ""
-    text = (
-        BeautifulSoup(html_or_text, "html.parser").get_text(" ", strip=True)
-        if "<" in html_or_text
-        else html_or_text
-    )
-    ordered: list[str] = []
-    for m in _DKMH_DT_RE.finditer(text):
-        if m.group("dmy1"):
-            val = f"{m.group('dmy1')} {m.group('hm1')}"
-        elif m.group("dmy2"):
-            val = f"{m.group('dmy2')} {m.group('hm2')}"
-        else:
-            val = f"{m.group('d3')}/{m.group('m3')}/{m.group('y3')} {m.group('hm3')}"
-        if val not in ordered:
-            ordered.append(val)
-
-    if not ordered:
-        for m in re.finditer(r"\b(\d{1,2}/\d{1,2}/\d{4})\b", text):
-            val = m.group(1)
-            if val not in ordered:
-                ordered.append(val)
-
-    if len(ordered) >= 2:
-        return ordered[0], ordered[1]
-    if len(ordered) == 1:
-        return ordered[0], ""
-    return "", ""
-
-
-def select_latest_dkmh_dot(
-    dots: list[dict[str, Any]],
-    target_hint: str = "",
-    *,
-    prefer_open: bool = False,
-) -> dict[str, Any] | None:
-    """Select the newest <semester>_<round> registration dot (or match target_hint if given).
-
-    When ``prefer_open=True``, prefers the newest currently-open registration round over
-    future pre-listed closed rounds (falling back to newest closed round only if none are open).
-    """
-    if not dots:
-        return None
-    deduped: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
-    for d in dots:
-        pair = (str(d["dot_id"]), str(d["hv_id"]))
-        if pair not in seen:
-            seen.add(pair)
-            deduped.append(d)
-
-    hint = target_hint.strip().upper()
-    pool = deduped
-    if hint:
-        hint_norm = hint.replace("-", "_").replace(" ", "_")
-        pool = [
-            d
-            for d in deduped
-            if hint in str(d["dot_code"]).upper()
-            or hint_norm in str(d["dot_code"]).upper()
-            or hint in str(d["term_code"]).upper()
-            or hint in str(d.get("label", "")).upper()
-            or hint == str(d["dot_id"])
-        ]
-        if not pool:
-            return None
-    if prefer_open:
-        open_pool = [d for d in pool if d.get("is_open")]
-        if open_pool:
-            return max(open_pool, key=lambda d: d["sort_key"])
-    return max(pool, key=lambda d: d["sort_key"])
 
 
 _STUDENT_CLASS_LABEL_RE = re.compile(
@@ -1946,44 +1736,6 @@ def _select_active_semester_from_api(semesters_raw: Any) -> str:
     return ranked[0] if ranked else ""
 
 
-def _extract_real_hocky_ids(form_page_html: str) -> list[str]:
-    """Extract sorted descending numeric hocKyId values actually present in DKMH HTML."""
-    if not form_page_html:
-        return []
-    hocky_matches = re.findall(
-        r"ketQuaDangKyView\s*\(\s*this\s*,\s*(\d+)\s*\)"
-        r"|getDanhSachDotDK\s*\(\s*this\s*,\s*(\d+)\s*\)"
-        r"|hocKyId['\"]?\s*[:=]\s*['\"]?(\d+)"
-        r"|data-hocky-id=['\"]?(\d+)",
-        form_page_html,
-    )
-    hocky_ids = list(
-        dict.fromkeys(next((g for g in groups if g), "") for groups in hocky_matches if any(groups))
-    )
-    soup = BeautifulSoup(form_page_html, "html.parser")
-    for sel in soup.find_all("select"):
-        sel_meta = f"{sel.get('id') or ''} {sel.get('name') or ''}".lower()
-        sel_text = sel.get_text(" ", strip=True).lower()
-        if any(tok in sel_meta for tok in ("hocky", "hoc_ky", "semester")) or any(
-            tok in sel_text for tok in ("học kỳ", "hoc ky", "hk2", "202")
-        ):
-            for opt in sel.find_all("option"):
-                val = str(opt.get("value") or "").strip()
-                if re.fullmatch(r"\d{3,4}", val) and val not in hocky_ids:
-                    hocky_ids.append(val)
-    hocky_ids.sort(key=lambda x: int(x) if x.isdigit() else 0, reverse=True)
-    return hocky_ids
-
-
-def _extract_hocky_ids(form_page_html: str) -> list[str]:
-    """Extract sorted descending numeric hocKyId candidates from DKMH form HTML."""
-    real_ids = _extract_real_hocky_ids(form_page_html)
-    if real_ids:
-        return real_ids
-    logger.warning("DKMH HTML contained no numeric hocKyId; falling back to default hocKyId=710.")
-    return ["710"]
-
-
 _DKMH_MHID_ONCLICK_RE = re.compile(
     r"getThongTinNhomLopMonHoc\s*\(\s*this\s*,\s*['\"]?(\d+)['\"]?\s*(?:,|\))"
 )
@@ -2079,15 +1831,6 @@ def _expand_sparse_search_prefixes(
     return sorted(prefixes)
 
 
-def _normalize_optional_term(raw: Any) -> str:
-    """Normalize a term-like value ('20261', '261', 'HK261') into 'HK261', or '' if unrecognized."""
-    if raw is None:
-        return ""
-    s = str(raw).strip()
-    m = _DOT_TERM_ONLY_RE.search(s)
-    return _normalize_term_code(m.group(1)) if m else ""
-
-
 def extract_active_from_tkb_json(
     payloads: list[Any], active_term_hint: str = ""
 ) -> tuple[list[str], dict[str, tuple[str, int]]]:
@@ -2159,25 +1902,6 @@ def extract_active_from_tkb_json(
     for payload in payloads:
         _walk(payload, "")
     return codes, courses
-
-
-def parse_dkmh_semester_map(form_html: str) -> dict[str, str]:
-    """Map canonical term codes (e.g. 'HK261' -> '700') from DKMH dangKyMonHocForm HTML."""
-    soup = BeautifulSoup(form_html, "html.parser")
-    sem_map: dict[str, str] = {}
-    id_re = re.compile(r"(?:ketQuaDangKyView|getDanhSachDotDK)\s*\(\s*this\s*,\s*(\d+)\s*\)")
-    for elem in soup.find_all(onclick=True):
-        onclick = str(elem.get("onclick") or "")
-        m = id_re.search(onclick)
-        if not m:
-            continue
-        hk_id = m.group(1)
-        row_node = elem if elem.name == "tr" else (elem.find_parent("tr") or elem)
-        row_text = row_node.get_text(" ", strip=True)
-        term_canon = _normalize_optional_term(row_text)
-        if term_canon and term_canon not in sem_map:
-            sem_map[term_canon] = hk_id
-    return sem_map
 
 
 def parse_dkmh_term_courses_html(html: str) -> tuple[list[str], dict[str, tuple[str, int]]]:

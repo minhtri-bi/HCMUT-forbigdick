@@ -44,6 +44,14 @@ from ..domain.models import (
     WorkspaceSection,
     WorkspaceSlot,
 )
+from .dot_selection import (
+    _extract_real_hocky_ids,
+    order_hocky_ids_for_probe,
+    parse_dkmh_dot_list_html,
+    parse_dkmh_semester_map,
+    parse_dot_dk_key,
+    select_latest_dkmh_dot,
+)
 from .http_client import _decompress_http_body, _dkmh_attempt, _observe_dkmh_attempt
 from .monitor import (
     DKMH_PROBE_URL,
@@ -54,12 +62,8 @@ from .monitor import (
     parse_discord_webhook,
 )
 from .parsers import (
-    _extract_real_hocky_ids,
     _parse_dkmh_search_all_ids,
-    parse_dkmh_dot_list_html,
     parse_dkmh_sections_html,
-    parse_dkmh_semester_map,
-    select_latest_dkmh_dot,
 )
 from .security import (
     MYBK_HOST,
@@ -546,7 +550,14 @@ class SeatFeedHub:
         callbacks: list[Callable[[SeatSnapshotEvent], Any]] = []
         with self._lock:
             if event.dot_id.isdigit():
-                self._latest_numeric_dot = (event.dot_id, event.term)
+                prev_dot, prev_term = self._latest_numeric_dot
+                prev_key = (
+                    parse_dot_dk_key(prev_term)[:2],
+                    int(prev_dot) if prev_dot.isdigit() else -1,
+                )
+                new_key = (parse_dot_dk_key(event.term)[:2], int(event.dot_id))
+                if not prev_dot or new_key >= prev_key:
+                    self._latest_numeric_dot = (event.dot_id, event.term)
             for sub in self._subscribers.values():
                 if (
                     sub.callback is not None
@@ -1423,14 +1434,14 @@ class EphemeralObserverPoller:
                     self._term = crowd_term.strip().upper()
                 return self._dot_id, self._term
 
-        hk_candidates: list[str] = []
-        if term_hint and term_hint in semester_map:
-            hk_candidates.append(semester_map[term_hint])
-        if explicit_hk and explicit_hk not in hk_candidates:
-            hk_candidates.append(explicit_hk)
-        for hk in dynamic_hk_ids:
-            if hk and hk not in hk_candidates:
-                hk_candidates.append(hk)
+        hk_to_term = {hk_id: term for term, hk_id in semester_map.items()}
+        hk_candidates = order_hocky_ids_for_probe(
+            [*(semester_map.get(term_hint, ""),), explicit_hk, *dynamic_hk_ids],
+            semester_map,
+            explicit_dot_hint=term_hint,
+            term_hint=term_hint,
+            preferred_hk_id=explicit_hk,
+        )
         if not hk_candidates:
             logger.warning(
                 "Observer DKMH home returned no numeric hocKyId; falling back to default hocKyId=710."
@@ -1460,7 +1471,7 @@ class EphemeralObserverPoller:
                 raise ObserverTransientError(
                     f"Unexpected/slow dot lookup (HTTP {status}, {elapsed:.1f}s)"
                 )
-            dots = parse_dkmh_dot_list_html(hk_id, body)
+            dots = parse_dkmh_dot_list_html(hk_id, body, term_hint=hk_to_term.get(hk_id, ""))
             all_dots.extend(dots)
             if any(d.get("is_open") for d in dots):
                 break

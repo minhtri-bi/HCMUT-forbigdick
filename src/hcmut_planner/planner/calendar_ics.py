@@ -578,6 +578,12 @@ def build_calendar_export_bundle(
     color_map: dict[str, str] = {}
 
     if not dkmh_only:
+        has_iso_weeks_in_bundle = any(
+            w is not None and w >= 30
+            for row in rows
+            if not _is_row_unresolvable(row)
+            for w in row.weeks
+        )
         relative_week0s: list[int] = []
         if not use_single_week:
             for row in rows:
@@ -585,7 +591,13 @@ def build_calendar_export_bundle(
                     continue
                 w0_scan, i1_scan = _find_index0_and_week1(row.weeks)
                 if (
-                    _is_synthetic_relative_row(row, semester, w0_scan, i1_scan)
+                    _is_synthetic_relative_row(
+                        row,
+                        semester,
+                        w0_scan,
+                        i1_scan,
+                        has_iso_weeks_in_bundle=has_iso_weeks_in_bundle,
+                    )
                     and w0_scan is not None
                 ):
                     relative_week0s.append(w0_scan)
@@ -601,7 +613,13 @@ def build_calendar_export_bundle(
                 first_idx, recurrence, ex_count = 0, [], 0
             else:
                 week_of_index0, index_of_week1 = _find_index0_and_week1(row.weeks)
-                if _is_synthetic_relative_row(row, semester, week_of_index0, index_of_week1):
+                if _is_synthetic_relative_row(
+                    row,
+                    semester,
+                    week_of_index0,
+                    index_of_week1,
+                    has_iso_weeks_in_bundle=has_iso_weeks_in_bundle,
+                ):
                     eff_w0 = week_of_index0 if week_of_index0 is not None else min_relative_week0
                     row_start_monday_utc = start_monday_utc + timedelta(
                         weeks=(eff_w0 - min_relative_week0)

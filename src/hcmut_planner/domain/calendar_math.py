@@ -13,14 +13,23 @@ from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta, timezone
 
 from .models import TkbCalendarRow
+from .schedule import safe_parse_week_mask
 
 ASIA_HO_CHI_MINH = "Asia/Ho_Chi_Minh"
 _HCM_TZ = timezone(timedelta(hours=7))
 
 _SEM_LONG_RE = re.compile(
-    r"Học\s*kỳ\s*([123])\s*Năm\s*học\s*(\d{4})\s*[-–]\s*(\d{4})", re.IGNORECASE
+    r"H[ọo]c\s*k[ỳy]\s*([123])[\s,–-]*(?:N[ăa]m\s*h[ọo]c\s*)?(\d{4})\s*[-–]\s*(\d{4})",
+    re.IGNORECASE,
 )
-_SEM_SHORT_RE = re.compile(r"\b(?:HK)?(20\d{2}[123]|\d{2}[123])\b", re.IGNORECASE)
+_SEM_EXPLICIT_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:HK\s*(20\d{2}[123]|(?:1[89]|[23]\d)[123])|(20\d{2}[123]))(?=$|[^A-Za-z0-9]|_)",
+    re.IGNORECASE,
+)
+_SEM_SHORT_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:HK\s*)?(20\d{2}[123]|(?:1[89]|[23]\d)[123])(?=$|[^A-Za-z0-9]|_)",
+    re.IGNORECASE,
+)
 _VN_DT_RE = re.compile(
     r"(?P<d1>\d{1,2})/(?P<m1>\d{1,2})/(?P<y1>\d{4})(?:\s+(?P<h1>\d{1,2}):(?P<min1>\d{2})(?::\d{2})?)?"
     r"|(?P<h2>\d{1,2}):(?P<min2>\d{2})(?::\d{2})?\s+(?P<d2>\d{1,2})/(?P<m2>\d{1,2})/(?P<y2>\d{4})"
@@ -52,9 +61,12 @@ def parse_semester_number(term_or_sem: str | int | None, *, default: int | None 
             sem_digit = int(m_long.group(1))
             start_year = int(m_long.group(2))
             return (start_year % 100) * 10 + sem_digit
-        m_short = _SEM_SHORT_RE.search(text)
-        if m_short:
-            raw = m_short.group(1)
+        m_exp = _SEM_EXPLICIT_RE.search(text)
+        raw = (m_exp.group(1) or m_exp.group(2)) if m_exp else ""
+        if not raw:
+            m_short = _SEM_SHORT_RE.search(text)
+            raw = m_short.group(1) if m_short else ""
+        if raw:
             if len(raw) == 5 and raw.startswith("20"):
                 raw = raw[2:]
             val = int(raw)
@@ -97,7 +109,7 @@ def parse_week_pipe_string(
             else:
                 out.append(None)
         return tuple(out)
-    # Compact dash/digit mask or range notation (e.g. '1-15', '1 - 5', or '1,2,3,5')
+    # Compact dash/digit mask or range notation (e.g. '1-15', '1 - 5', '45-03', or '1,2,3,5')
     if re.fullmatch(r"\d+(?:\s*[-–]\s*\d+)?(?:\s*[,;\s]\s*\d+(?:\s*[-–]\s*\d+)?)*", s):
         nums: list[int] = []
         for m in re.finditer(r"(\d+)(?:\s*[-–]\s*(\d+))?", s):
@@ -105,9 +117,19 @@ def parse_week_pipe_string(
             b = int(m.group(2) or m.group(1))
             if 1 <= a <= b <= 53:
                 nums.extend(range(a, b + 1))
+            elif 30 <= a <= 53 and 1 <= b <= 15:
+                sem_num = (
+                    parse_semester_number(semester, default=-1) if semester is not None else -1
+                )
+                last_week = (
+                    date(2000 + sem_num // 10, 12, 28).isocalendar().week if sem_num >= 100 else 52
+                )
+                nums.extend(range(a, max(last_week, a) + 1))
+                nums.extend(range(1, b + 1))
         if nums:
             return _weeks_list_to_indexed_tuple(nums, semester=semester)
-    return ()
+    parsed = safe_parse_week_mask(s)
+    return _weeks_list_to_indexed_tuple(parsed, semester=semester) if parsed else ()
 
 
 def _weeks_list_to_indexed_tuple(
@@ -240,11 +262,15 @@ def _is_synthetic_relative_row(
     semester: int,
     week_of_index0: int | None,
     index_of_week1: int | None,
+    *,
+    has_iso_weeks_in_bundle: bool = False,
 ) -> bool:
     """Detect synthetic relative week ranges (e.g. 1..15 or late-start 3..15) on HK1/HK3."""
     sem_digit = semester % 10
     active_weeks = [w for w in row.weeks if w is not None]
     if not active_weeks:
+        return False
+    if has_iso_weeks_in_bundle and sem_digit == 1 and max(active_weeks) <= 15:
         return False
     return (
         index_of_week1 is None
@@ -264,6 +290,12 @@ def resolve_start_monday_utc(semester: int, rows: Sequence[TkbCalendarRow]) -> d
     """
     candidates: list[datetime] = []
     synthetic_only = True
+    has_iso_weeks_in_bundle = any(
+        w is not None and w >= 30
+        for row in rows
+        if not _is_row_unresolvable(row)
+        for w in row.weeks
+    )
 
     for row in rows:
         if _is_row_unresolvable(row):
@@ -274,7 +306,11 @@ def resolve_start_monday_utc(semester: int, rows: Sequence[TkbCalendarRow]) -> d
         week_of_index0, index_of_week1 = _find_index0_and_week1(row.weeks)
 
         is_synthetic_relative = _is_synthetic_relative_row(
-            row, semester, week_of_index0, index_of_week1
+            row,
+            semester,
+            week_of_index0,
+            index_of_week1,
+            has_iso_weeks_in_bundle=has_iso_weeks_in_bundle,
         )
         if not is_synthetic_relative:
             synthetic_only = False

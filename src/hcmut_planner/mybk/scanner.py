@@ -20,6 +20,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 
 from ..catalog.store import load_shared_courses
+from ..domain.calendar_math import format_semester_label, parse_semester_number
 from ..domain.models import (
     Grade,
     OfferingState,
@@ -31,6 +32,15 @@ from ..domain.models import (
 from ..rules.config import load_local_khmt_enrichment
 from ..rules.term_policy import term_policy
 from .dkmh_scraper import DkmhBatchResult, DkmhBatchScraper, ProgressPhase, resolve_dkmh_hocky_ids
+from .dot_selection import (
+    _extract_real_hocky_ids,
+    _normalize_optional_term,
+    order_hocky_ids_for_probe,
+    parse_dkmh_dot_list_html,
+    parse_dkmh_schedule_window,
+    probe_dkmh_dots,
+    select_latest_dkmh_dot,
+)
 from .enrichment import (
     _build_adaptive_search_prefixes,
     _build_dkmh_workspace_course,
@@ -56,23 +66,18 @@ from .http_client import (
 )
 from .offering_evidence import demand_notice
 from .parsers import (
-    _extract_real_hocky_ids,
     _extract_student_name_from_info,
     _extract_student_profile_from_info,
     _extract_tables_from_html,
     _is_ctdt_sentinel_row,
     _merge_best_grade,
-    _normalize_optional_term,
     _parse_registration_evidence,
     _ranked_semesters_from_api,
-    parse_dkmh_dot_list_html,
-    parse_dkmh_schedule_window,
     parse_dkmh_term_courses_html,
     parse_mybk_ctdt_api_json,
     parse_mybk_ctdt_tables,
     parse_mybk_schedule_api_json,
     parse_mybk_tkb_tables,
-    select_latest_dkmh_dot,
 )
 from .security import (
     _COURSE_CODE_RE,
@@ -1073,11 +1078,16 @@ def _quick_refresh_dkmh_via_http(
         hocky_ids, semester_map = resolve_dkmh_hocky_ids(
             http, form_page_html, context_label="Quick Refresh"
         )
-
+        hk_to_term = {hk_id: term for term, hk_id in semester_map.items()}
         hint_term = _normalize_optional_term(
             explicit_dot_hint or fallback_dot_hint
         ) or _normalize_optional_term(existing_workspace.term)
-        preferred_hk_id = semester_map.get(hint_term, "") if hint_term else ""
+        probe_hk_ids = order_hocky_ids_for_probe(
+            hocky_ids,
+            semester_map,
+            explicit_dot_hint=explicit_dot_hint,
+            term_hint=hint_term,
+        )
 
         def _fetch_q_dots(hk_id: str) -> list[dict[str, Any]]:
             # Always fetch per user session: dot list carries student-specific dotDKHocVienId & is_open.
@@ -1085,44 +1095,14 @@ def _quick_refresh_dkmh_via_http(
                 dot_html = _post_with_retry("getDanhSachDotDK.action", {"hocKyId": hk_id})
             except HTTPError as exc:
                 raise RuntimeError(_format_dkmh_http_error("getDanhSachDotDK.action", exc)) from exc
-            return parse_dkmh_dot_list_html(hk_id, dot_html)
+            return parse_dkmh_dot_list_html(hk_id, dot_html, term_hint=hk_to_term.get(hk_id, ""))
 
-        all_dots: list[dict[str, Any]] = []
-        probed_hk_ids: list[str] = []
-        chosen_dot: dict[str, Any] | None = None
-        if preferred_hk_id:
-            probed_hk_ids.append(preferred_hk_id)
-            all_dots.extend(_fetch_q_dots(preferred_hk_id))
-            if explicit_dot_hint:
-                chosen_dot = select_latest_dkmh_dot(all_dots, explicit_dot_hint, prefer_open=False)
-            elif any(d.get("is_open") for d in all_dots):
-                chosen_dot = select_latest_dkmh_dot(all_dots, "", prefer_open=True)
-
-        if chosen_dot is None:
-            fallback_hk_ids = [hk for hk in hocky_ids[:8] if hk != preferred_hk_id]
-            for hk_id in fallback_hk_ids:
-                probed_hk_ids.append(hk_id)
-                all_dots.extend(_fetch_q_dots(hk_id))
-                if (
-                    explicit_dot_hint
-                    and select_latest_dkmh_dot(all_dots, explicit_dot_hint, prefer_open=False)
-                    is not None
-                ):
-                    break
-                if (not explicit_dot_hint) and any(d.get("is_open") for d in all_dots):
-                    break
-            if explicit_dot_hint:
-                chosen_dot = select_latest_dkmh_dot(all_dots, explicit_dot_hint, prefer_open=False)
-            elif any(d.get("is_open") for d in all_dots):
-                chosen_dot = select_latest_dkmh_dot(all_dots, "", prefer_open=True)
-            else:
-                chosen_dot = (
-                    select_latest_dkmh_dot(all_dots, fallback_dot_hint, prefer_open=False)
-                    if fallback_dot_hint
-                    else None
-                )
-                if chosen_dot is None and all_dots:
-                    chosen_dot = select_latest_dkmh_dot(all_dots, "", prefer_open=True)
+        all_dots, probed_hk_ids = probe_dkmh_dots(
+            probe_hk_ids, _fetch_q_dots, explicit_dot_hint=explicit_dot_hint
+        )
+        chosen_dot = select_latest_dkmh_dot(
+            all_dots, explicit_dot_hint, prefer_open=not bool(explicit_dot_hint)
+        )
 
         if chosen_dot is None:
             if explicit_dot_hint and all_dots:
@@ -1601,7 +1581,7 @@ def _scan_mybk_via_http(
                         "courses": tuple(merged_courses_tkb.values()),
                     }
                 )
-            eff_term = tkb_data["active_term"] or "HK261"
+            eff_term = tkb_data["active_term"] or format_semester_label(parse_semester_number(None))
             tkb_courses_map: dict[str, WorkspaceCourse] = {}
             for act_code, (act_name, act_tc) in tkb_data.get("active_courses", {}).items():
                 cu = act_code.strip().upper()
@@ -1671,6 +1651,10 @@ def _scan_mybk_via_http(
         hocky_ids, semester_map = resolve_dkmh_hocky_ids(
             http, form_page_html, context_label="Full MyBK scan"
         )
+        hk_to_term = {hk_id: term for term, hk_id in semester_map.items()}
+        ordered_hk_ids = order_hocky_ids_for_probe(
+            hocky_ids, semester_map, explicit_dot_hint=target_dot_hint
+        )
 
         def _fetch_dots_for_hk(hk_id: str) -> list[dict[str, Any]]:
             # Always fetch per user session: dot list carries student-specific dotDKHocVienId & is_open.
@@ -1678,21 +1662,14 @@ def _scan_mybk_via_http(
                 dot_html = _post_with_retry("getDanhSachDotDK.action", {"hocKyId": hk_id})
             except HTTPError as exc:
                 raise RuntimeError(_format_dkmh_http_error("getDanhSachDotDK.action", exc)) from exc
-            return parse_dkmh_dot_list_html(hk_id, dot_html)
+            return parse_dkmh_dot_list_html(hk_id, dot_html, term_hint=hk_to_term.get(hk_id, ""))
 
-        # Probe getDanhSachDotDK.action sequentially, breaking immediately once the newest open dot is found.
-        probe_hk_ids = hocky_ids[:8]
-        probed_hk_ids: list[str] = []
-        all_dots: list[dict[str, Any]] = []
-        for hk_id in probe_hk_ids:
-            probed_hk_ids.append(hk_id)
-            all_dots.extend(_fetch_dots_for_hk(hk_id))
-            if target_dot_hint:
-                if select_latest_dkmh_dot(all_dots, target_dot_hint) is not None:
-                    break
-            elif any(d.get("is_open") for d in all_dots) or (len(probed_hk_ids) >= 3 and all_dots):
-                break
-
+        all_dots, probed_hk_ids = probe_dkmh_dots(
+            ordered_hk_ids,
+            _fetch_dots_for_hk,
+            explicit_dot_hint=target_dot_hint,
+            max_closed_with_dots=3,
+        )
         chosen_dot = select_latest_dkmh_dot(
             all_dots, target_dot_hint, prefer_open=not bool(target_dot_hint)
         )

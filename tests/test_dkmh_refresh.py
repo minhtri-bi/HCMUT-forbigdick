@@ -1290,3 +1290,196 @@ def test_scanner_outside_ctdt_tagging_and_quick_fetch_extra_courses(
     assert sess_out.get("cookies")
     # Pure DKMH quick-fetch never hits CTĐT or TKB endpoints
     assert all("/api/" not in p and "ctdt" not in p.lower() for p in calls_log)
+
+
+def test_vietnamese_compound_dots_ordering_and_auto_upgrade(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """Vietnamese/compound rounds parse and rank cleanly, and auto-detect upgrades stale HK262_D2."""
+    from datetime import datetime
+
+    from hcmut_planner.app import session_runner as sr_mod
+    from hcmut_planner.app.workspace_store import WorkspaceStore
+    from hcmut_planner.domain.models import ExamEvent
+    from hcmut_planner.mybk.dot_selection import parse_dkmh_semester_map
+    from hcmut_planner.mybk.seat_radar import SeatFeedHub
+
+    # 1. Vietnamese, compound, and false-positive dot extraction
+    assert extract_dot_dk_code("HK262 - Đăng ký đợt 3") == ("HK262_D3", "HK262")
+    assert extract_dot_dk_code("HK262 - Dot 3") == ("HK262_D3", "HK262")
+    assert extract_dot_dk_code("HK262 - Đợt hiệu chỉnh") == ("HK262_HC", "HK262")
+    assert extract_dot_dk_code("HK262 - Đợt bổ sung") == ("HK262_BS", "HK262")
+    assert extract_dot_dk_code("HK262 - Đợt 1 hiệu chỉnh") == ("HK262_D1_HC", "HK262")
+    assert extract_dot_dk_code("HK262 Đợt 3") == ("HK262_D3", "HK262")
+    assert extract_dot_dk_code("HK262_D2_BS") == ("HK262_D2_BS", "HK262")
+    assert extract_dot_dk_code("HK262_Đ2") == ("HK262_D2", "HK262")
+    assert extract_dot_dk_code("HK262_DC") == ("HK262_DC", "HK262")
+    assert extract_dot_dk_code("Học kỳ 3 năm học 2025-2026 - Đợt 1") == ("HK253_D1", "HK253")
+    assert extract_dot_dk_code("STT 102 - Phòng 712", "712") == ("HK_712", "HK_712")
+
+    # 2. Chronological ordering across NC, D, D_HC, HC, BS, D_BS
+    ordered = [
+        "HK262_NC",
+        "HK262_D1",
+        "HK262_D1_HC",
+        "HK262_D2",
+        "HK262_D2_HC",
+        "HK262_D3",
+        "HK262_HC",
+        "HK262_BS",
+        "HK262_D2_BS",
+    ]
+    keys = [parse_dot_dk_key(x) for x in ordered]
+    assert keys == sorted(keys) and len(set(keys)) == len(ordered)
+
+    # 3. Quoted khong_dk_raw, term_hint, and page-term fallback preserving row 2 "Đợt 2"
+    dot_html = """
+    <div>Học kỳ 2 Năm học 2026 - 2027</div>
+    <table>
+      <tr onclick="getLichDangKyByDotDKId(this, 10, 501, 'true', 'Đã đóng')"><td>Đợt 1</td></tr>
+      <tr onclick="getLichDangKyByDotDKId(this, 10, 502, 'false', '')"><td>Đợt 2</td></tr>
+    </table>
+    """
+    parsed_dots = parse_dkmh_dot_list_html("720", dot_html)
+    assert [(d["dot_code"], d["is_open"]) for d in parsed_dots] == [
+        ("HK262_D1", False),
+        ("HK262_D2", True),
+    ]
+    hinted = parse_dkmh_dot_list_html(
+        "720",
+        "<table><tr onclick=\"getLichDangKyByDotDKId(this, 1, 601, 'false', '')\"><td>Đợt 3</td></tr></table>",
+        term_hint="HK262",
+    )
+    assert hinted[0]["dot_code"] == "HK262_D3" and hinted[0]["is_open"] is True
+
+    # 4. parse_dkmh_semester_map handles Vietnamese long form & <select><option>
+    form_html = """
+    <table><tr onclick="getDanhSachDotDK(this, '725')"><td>Học kỳ 2 Năm học 2026 - 2027</td></tr></table>
+    <select name="hocKyId"><option value="730">Học kỳ 3 Năm học 2026 - 2027</option></select>
+    """
+    assert parse_dkmh_semester_map(form_html) == {"HK262": "725", "HK263": "730"}
+
+    # 5. _quick_refresh_dkmh_via_http auto-upgrades stale HK262_D2 (open newer + all-closed newer)
+    stale_ws = _sample_hk262_workspace().model_copy(
+        update={"term": "HK262", "dot_dk_name": "HK262_D2"}
+    )
+    monkeypatch.setattr(mybk_http_client, "_dkmh_http_worker_count", lambda _http: 1)
+
+    for newer_open in (True, False):
+        khong_dk = "false" if newer_open else "true"
+        home_map = (
+            "<table>"
+            "<tr onclick='getDanhSachDotDK(this, 710)'><td>HK262</td></tr>"
+            "<tr onclick='getDanhSachDotDK(this, 720)'><td>HK263</td></tr>"
+            "</table>"
+        )
+        dots_710 = (
+            "<table>"
+            "<tr onclick=\"getLichDangKyByDotDKId(this, 1, 502, 'true', 'Đã đóng')\"><td>HK262_D2</td></tr>"
+            "<tr onclick=\"getLichDangKyByDotDKId(this, 1, 503, 'true', 'Đã đóng')\"><td>HK262 - Đợt 3</td></tr>"
+            "</table>"
+        )
+        dots_720 = (
+            f"<table><tr onclick=\"getLichDangKyByDotDKId(this, 1, 601, '{khong_dk}', '')\">"
+            "<td>Học kỳ 3 năm học 2026-2027 - Đợt 1</td></tr></table>"
+        )
+        sec_html = (
+            '<table class="gridTable">'
+            "<tr><td>L01</td><td>10/40</td><td>3</td><td>x</td><td>x</td><td>x</td><td>x</td><td>Mở</td></tr>"
+            "<tr><td colspan='8'><table><tr><td>Thứ 2</td><td>2-4</td><td>H6-201</td><td>CS2</td><td>GV</td><td>1-15</td></tr></table></td></tr>"
+            "</table>"
+        )
+
+        class _UpgradeOpener:
+            def __init__(
+                self,
+                d710: str = dots_710,
+                d720: str = dots_720,
+                sec: str = sec_html,
+                hm: str = home_map,
+            ) -> None:
+                self._d710 = d710
+                self._d720 = d720
+                self._sec = sec
+                self._hm = hm
+
+            def open(self, req: Any, timeout: float = 20.0) -> Any:
+                url = req.full_url if hasattr(req, "full_url") else str(req)
+                raw = (req.data or b"").decode("utf-8", "ignore") if hasattr(req, "data") else ""
+                if "getDanhSachDotDK" in url:
+                    body = self._d720 if "hocKyId=720" in raw else self._d710
+                elif "getDanhSachMonHocDangKy" in url:
+                    body = "<table><tr onclick='getThongTinNhomLopMonHoc(this, 1001)'><td>1</td><td>CO2017</td><td>HĐH</td></tr></table>"
+                elif "getThongTinNhomLopMonHoc" in url:
+                    body = self._sec
+                else:
+                    body = self._hm
+                hdrs = HTTPMessage()
+                hdrs["Content-Type"] = "text/html; charset=utf-8"
+                resp = addinfourl(io.BytesIO(body.encode("utf-8")), hdrs, url, code=200)
+                resp.msg = "OK"
+                return resp
+
+        prog = ScanProgress()
+        sess = {"cookies": [{"name": "JSESSIONID", "value": "live"}], "origins": []}
+        cli = _ReadOnlyHttpClient(sess, prog=prog)
+        cli._opener = _UpgradeOpener()  # type: ignore[assignment]
+        upgraded = _quick_refresh_dkmh_via_http(
+            quick_codes=("CO2017",),
+            existing_workspace=stale_ws,
+            storage_state=sess,
+            target_dot_hint="",
+            session_out={},
+            prog=prog,
+            client=cli,
+            initial_form_html=home_map,
+        )
+        assert upgraded.dot_dk_name == "HK263_D1"
+        assert upgraded.term == "HK263"
+
+    # 6. SeatFeedHub._latest_numeric_dot advances monotonically
+    hub = SeatFeedHub()
+    hub.publish_public_sections("601", "HK263", "CO2017", ())
+    hub.publish_public_sections("502", "HK262", "CO2017", ())
+    assert hub.latest_numeric_dot() == ("601", "HK263")
+    hub.publish_public_sections("599", "HK263", "CO2017", ())
+    assert hub.latest_numeric_dot() == ("601", "HK263")
+    hub.publish_public_sections("605", "HK263", "CO2017", ())
+    assert hub.latest_numeric_dot() == ("605", "HK263")
+
+    # 7. SessionRunner.fetch_extra_courses passes ws.term and exam_events_locked normalizes semester
+    captured_hints: list[str] = []
+
+    def _fake_extra(ws_in: WorkspaceData, codes: list[str], **kwargs: Any) -> WorkspaceData:
+        captured_hints.append(str(kwargs.get("target_dot_hint", "")))
+        return ws_in
+
+    monkeypatch.setattr(sr_mod, "quick_fetch_extra_courses_via_http", _fake_extra)
+    lock = threading.Lock()
+    store = WorkspaceStore(root_dir=tmp_path, lock=lock, workspace=stale_ws)
+    runner = sr_mod.MybkSessionRunner(root_dir=tmp_path, lock=lock, workspace_store=store)
+    runner.mybk_storage_state = {
+        "cookies": [{"name": "JSESSIONID", "value": "live", "domain": "mybk.hcmut.edu.vn"}],
+        "origins": [],
+    }
+    runner.fetch_extra_courses(["CO2017"], state_payload_locked_getter=dict)
+    assert captured_hints == ["HK262"]
+
+    from datetime import UTC
+
+    ev = ExamEvent(
+        term="HK262",
+        kind="final",
+        course_code="CO2017",
+        name="OS",
+        start_at=datetime(2026, 12, 20, 8, 0, tzinfo=UTC),
+        end_at=datetime(2026, 12, 20, 9, 30, tzinfo=UTC),
+        room="H6-201",
+        campus="CS2",
+    )
+    with runner.lock:
+        runner._exams = (ev,)
+        runner._exam_revision = "rev1"
+        runner._exam_workspace_version = store.version
+        for label in ("262", "20262", "HK262"):
+            assert runner.exam_events_locked("rev1", label, "final") == (ev,)

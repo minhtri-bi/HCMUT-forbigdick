@@ -900,3 +900,106 @@ def test_custom_blocks_in_calendar_preview_and_ics_export(tmp_path: Path):
         server.shutdown()
         th.join()
         server.server_close()
+
+
+def test_slice2_week_mask_semester_hk1_january_and_exam_parsing() -> None:
+    """Cover 2-digit dash masks, semester regex bounds, HK1 Jan-only weeks, TKB label, and exam floats."""
+    from hcmut_planner.domain.schedule import parse_week_mask
+    from hcmut_planner.mybk.parsers import _exam_rows
+    from hcmut_planner.mybk.tkb_paste_parser import parse_tkb_rows_from_tables
+
+    assert parse_week_mask("--02--04--") == (2, 4)
+    assert parse_week_mask("--03--05--") == (3, 5)
+    assert parse_week_mask("----38----") == (38,)
+
+    assert parse_semester_number("HK262_D2", default=0) == 262
+    assert parse_semester_number("STT 102", default=0) == 0
+    assert parse_semester_number("HK_710", default=0) == 0
+
+    assert parse_week_pipe_string("45-03", semester=251) == (
+        45,
+        46,
+        47,
+        48,
+        49,
+        50,
+        51,
+        52,
+        1,
+        2,
+        3,
+    )
+    assert parse_week_pipe_string("45-03", semester=261) == (
+        45,
+        46,
+        47,
+        48,
+        49,
+        50,
+        51,
+        52,
+        53,
+        1,
+        2,
+        3,
+    )
+    assert parse_week_pipe_string("--35-38-41--") == (35, None, None, 38, None, None, 41)
+
+    # HK1 bundle with ISO weeks (35..50) + January-only row (2, 3, 4) keeps Jan row in Jan 2027.
+    sep_row = TkbCalendarRow(
+        code="CO2017",
+        name="OS",
+        weekday=2,
+        start_hm=(7, 0),
+        end_hm=(8, 50),
+        weeks=tuple(range(35, 51)),
+    )
+    jan_row = TkbCalendarRow(
+        code="CO2017",
+        name="OS Lab",
+        weekday=4,
+        start_hm=(13, 0),
+        end_hm=(15, 50),
+        weeks=(2, 3, 4),
+    )
+    bundle = build_calendar_export_bundle(
+        rows=(sep_row, jan_row),
+        semester=261,
+        include_dkmh_window=False,
+    )
+    jan_ev = next(ev for ev in bundle["events"] if "OS Lab" in ev["summary"])
+    assert jan_ev["start_iso"].startswith("2027-01-")
+
+    # parse_tkb_rows_from_tables accepts "(Hiện hành)" without a dash after the 5-digit term code.
+    parsed_tkb = parse_tkb_rows_from_tables(
+        "Học kỳ 20262 (Hiện hành)",
+        [
+            [
+                ["Mã MH", "Tên MH", "Nhóm", "Thứ", "Tiết", "Phòng", "CS", "Tuần học"],
+                ["CO2017", "HĐH", "L01", "2", "2-4", "H6-201", "CS2", "02|03|04"],
+            ]
+        ],
+    )
+    assert parsed_tkb and parsed_tkb[0].code == "CO2017"
+
+    # _exam_rows supports namhoc="2025-2026" and whole-number float duration 90.0.
+    exam_events, exam_warnings = _exam_rows(
+        [
+            {
+                "maMonHoc": "CO2017",
+                "tenMonHoc": "HĐH",
+                "loaiThi": "CK",
+                "hocKy": 2,
+                "namHoc": "2025-2026",
+                "ngayThi": "20/06/2026",
+                "gioBD": "08:00",
+                "tongSoPhut": 90.0,
+                "maPhong": "H6-201",
+                "maCoSo": "CS2",
+            }
+        ],
+        "",
+    )
+    assert not exam_warnings and len(exam_events) == 1
+    assert exam_events[0].term == "HK252"
+    assert (exam_events[0].end_at - exam_events[0].start_at).seconds == 5400

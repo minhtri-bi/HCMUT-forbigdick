@@ -111,10 +111,14 @@ def parse_week_mask(mask: str) -> tuple[int, ...]:
             and all(1 <= int(tok) <= 53 for tok in tokens)
         ):
             nums = [int(tok) for tok in tokens]
-            # Explicit dash-separated ISO week list (e.g. "35-38-41", "--35-36-37--", "35-36---39-40",
-            # "35-38-01") vs boolean/positional masks (e.g. "1-1-1-1-1-1-1-1" where digits repeat).
-            if len(set(nums)) == len(nums) and (len(nums) >= 3 or any(n >= 10 for n in nums)):
+            # Explicit dash-separated ISO week list (e.g. "35-38-41", "--35-36-37--", "--02--04--")
+            # vs boolean/positional masks (e.g. "1-1-1-1-1-1-1-1" where digits repeat).
+            if len(set(nums)) == len(nums) and (
+                len(nums) >= 3 or any(n >= 10 for n in nums) or all(len(tok) == 2 for tok in tokens)
+            ):
                 return tuple(sorted(nums))
+        if len(tokens) == 1 and len(tokens[0]) == 2 and 1 <= int(tokens[0]) <= 53:
+            return (int(tokens[0]),)
         if len(cleaned) >= 8 and (cleaned.count("-") >= 2 or "--" in cleaned):
             return tuple(idx for idx, ch in enumerate(cleaned, 1) if ch != "-" and idx <= 53)
     return _weeks(cleaned)
