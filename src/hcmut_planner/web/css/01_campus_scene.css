@@ -93,11 +93,6 @@ body.is-landing {
   image-rendering: pixelated;
 }
 
-/* Keep the campus signature visible at the workspace edge, not through its reading surfaces. */
-html body:not(.is-landing) .campus-scene canvas {
-  opacity: 0.3;
-}
-
 .campus-scene .campus-life {
   height: var(--campus-height);
 }
@@ -213,8 +208,8 @@ html body:not(.is-landing) .campus-scene canvas {
 body[data-app-mode="planner"] .campus-scene[data-glass]:not([hidden]) ~ .app-shell .stage::before,
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell .bkal-preview-pane:has(.bkal-week-grid-wrap:not([hidden])) {
   background: linear-gradient(135deg, var(--specular-rim-soft), transparent 44%), var(--campus-glass);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+  -webkit-backdrop-filter: blur(6px) saturate(115%);
+  backdrop-filter: blur(6px) saturate(115%);
   border-color: var(--glass-border-strong);
   box-shadow: var(--shadow-sm);
 }
@@ -232,7 +227,7 @@ body[data-app-mode="planner"] .campus-scene[data-glass]:not([hidden]) ~ .app-she
 }
 
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell .bkal-week-grid-wrap {
-  background: var(--table-bg);
+  background: transparent;
   --hairline: var(--glass-border-strong);
 }
 
@@ -242,8 +237,24 @@ body[data-app-mode="planner"] .campus-scene[data-glass]:not([hidden]) ~ .app-she
   --table-head-bg: var(--campus-label);
 }
 
-.campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.timetable-grid, .bkal-week-grid) td:has(.slot-block, .bkal-grid-card) {
-  background: var(--table-bg);
+.campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.slot-block, .bkal-grid-card) {
+  background: linear-gradient(var(--slot-fill, var(--accent-soft)), var(--slot-fill, var(--accent-soft))), var(--table-bg);
+}
+
+:is(.timetable-grid, .bkal-week-grid) thead tr:first-child th:first-child {
+  border-top-left-radius: calc(var(--radius-md) - 1px);
+}
+
+:is(.timetable-grid, .bkal-week-grid) thead tr:first-child th:last-child {
+  border-top-right-radius: calc(var(--radius-md) - 1px);
+}
+
+:is(.timetable-grid, .bkal-week-grid) tbody tr:last-child td:first-child {
+  border-bottom-left-radius: calc(var(--radius-md) - 1px);
+}
+
+:is(.timetable-grid, .bkal-week-grid) tbody tr:last-child td:last-child {
+  border-bottom-right-radius: calc(var(--radius-md) - 1px);
 }
 
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.stage-bar, .calendar-foot-bar, .bkal-preview-head) {
@@ -256,7 +267,7 @@ body[data-app-mode="planner"] .campus-scene[data-glass]:not([hidden]) ~ .app-she
 }
 
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell .calendar-foot-bar {
-  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
 }
 
 @media (min-width: 1280px) {

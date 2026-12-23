@@ -257,6 +257,72 @@ def test_playwright_campus_surfaces_follow_scene_clock(
     assert day["grid"] == dusk["grid"] == night["grid"] == "rgba(0, 0, 0, 0)"
     assert len({day["ink"], dusk["ink"], night["ink"]}) == 3
 
+    # Enter demo workspace so body:not(.is-landing), timetable slots, and BKalendar are active.
+    page.locator("#btnStartDemoLanding").click()
+    expect(page.locator("body")).not_to_have_class("is-landing")
+    expect(page.locator("#timetableGrid td:has(.slot-block)").first).to_be_visible()
+
+    # Verify crisp canvas opacity, matching border radii, no square black td bleed, and AA contrast.
+    visual = page.evaluate(
+        """() => {
+          const canvas = getComputedStyle(document.querySelector(".campus-scene canvas"));
+          const stage = getComputedStyle(document.querySelector(".stage"));
+          const stageBar = getComputedStyle(document.querySelector(".stage-bar"));
+          const calCard = getComputedStyle(document.querySelector("#viewCalendar .calendar-card"));
+          const calFoot = getComputedStyle(document.querySelector("#viewCalendar .calendar-foot-bar"));
+          const slotTd = document.querySelector("#timetableGrid td:has(.slot-block)");
+          const slot = document.querySelector("#timetableGrid .slot-block");
+          const shell = getComputedStyle(document.querySelector(".app-shell"));
+          return {
+            canvasOpacity: canvas.opacity,
+            stageRadius: stage.borderTopLeftRadius,
+            stageBarRadius: stageBar.borderTopLeftRadius,
+            calCardRadius: calCard.borderBottomLeftRadius,
+            calFootRadius: calFoot.borderBottomLeftRadius,
+            slotTdBg: slotTd ? getComputedStyle(slotTd).backgroundColor : "",
+            slotBgImg: slot ? getComputedStyle(slot).backgroundImage : "",
+            shellColor: shell.color,
+          };
+        }"""
+    )
+    assert visual["canvasOpacity"] == "1"
+    assert visual["stageBarRadius"] == visual["stageRadius"] == "20px"
+    assert visual["calFootRadius"] == visual["calCardRadius"] == "14px"
+    assert visual["slotTdBg"] == "rgba(0, 0, 0, 0)"
+    assert "linear-gradient" in visual["slotBgImg"]
+
+    def _contrast_ratio(fg_css: str, bg_hex: str) -> float:
+        import re as _re
+
+        nums = [float(x) for x in _re.findall(r"[\d.]+", fg_css)][:3]
+        if fg_css.startswith("rgb"):
+            rgb = [v / 255.0 for v in nums]
+        else:
+            rgb = nums
+        bg = [int(bg_hex[i : i + 2], 16) / 255.0 for i in (1, 3, 5)]
+
+        def _lum(vals: list[float]) -> float:
+            ch = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in vals]
+            return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+
+        la, lb = _lum(rgb), _lum(bg)
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+
+    assert _contrast_ratio(day["ink"], "#18181f") >= 4.5
+    assert _contrast_ratio(light_day["ink"], "#fffefa") >= 4.5
+    assert _contrast_ratio(dusk["ink"], "#18181f") >= 4.5
+    assert _contrast_ratio(night["ink"], "#18181f") >= 4.5
+
+    # Verify night light-theme ink stays dark & legible, and BKalendar grid wrap stays transparent under glass.
+    page.locator("#btnThemeToggle").click()
+    page.locator('[data-theme-choice="warm-paper"]').click()
+    light_night = snapshot()
+    assert light_night["scheme"] == "light"
+    assert _contrast_ratio(light_night["ink"], "#fffefa") >= 4.5
+    page.locator("#btnTabBkalendar").click()
+    expect(page.locator(".bkal-week-grid-wrap")).to_be_visible()
+    expect(page.locator(".bkal-week-grid-wrap")).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+
     page.set_viewport_size({"width": 390, "height": 844})
     page.reload()
     expect(page.locator(".campus-landscape")).to_be_visible()

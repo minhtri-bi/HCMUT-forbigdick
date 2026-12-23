@@ -209,7 +209,7 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
 .bkal-week-grid td {
   border-right: 1px solid var(--hairline);
   border-bottom: 1px solid var(--hairline);
-  padding: 2.5px;
+  padding: 3px;
   vertical-align: top;
   height: 38px;
 }
@@ -249,7 +249,7 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
 }
 
 .bkal-week-grid .tt-cell-merged {
-  padding: 2.5px;
+  padding: 3px;
   height: 1px;
 }
 
@@ -261,7 +261,8 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
   padding: 5px 6px;
   border-radius: 9px;
   border: 1px solid var(--accent-border);
-  background: var(--accent-soft);
+  --slot-fill: var(--accent-soft);
+  background: var(--slot-fill);
   text-decoration: none;
   color: var(--ink);
   font-size: var(--fs-grid-tag);
@@ -288,51 +289,51 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
   }
 }
 
-.bkal-grid-card.is-gcal-1 { background: rgba(129, 140, 248, 0.2); border-color: rgba(165, 180, 252, 0.36); --block-glow-color: #818cf8; }
-.bkal-grid-card.is-gcal-2 { background: rgba(52, 211, 153, 0.18); border-color: rgba(110, 231, 183, 0.34); --block-glow-color: #34d399; }
-.bkal-grid-card.is-gcal-3 { background: rgba(192, 132, 252, 0.2); border-color: rgba(216, 180, 254, 0.36); --block-glow-color: #c084fc; }
-.bkal-grid-card.is-gcal-4 { background: rgba(251, 113, 133, 0.2); border-color: rgba(253, 164, 175, 0.36); --block-glow-color: #fb7185; }
-.bkal-grid-card.is-gcal-5 { background: rgba(251, 191, 36, 0.19); border-color: rgba(252, 211, 77, 0.36); --block-glow-color: #fbbf24; }
-.bkal-grid-card.is-gcal-6 { background: rgba(251, 146, 60, 0.2); border-color: rgba(253, 186, 116, 0.36); --block-glow-color: #fb923c; }
-.bkal-grid-card.is-gcal-7 { background: rgba(56, 189, 248, 0.2); border-color: rgba(125, 211, 252, 0.36); --block-glow-color: #0ea5e9; }
-.bkal-grid-card.is-gcal-8 { background: rgba(161, 161, 170, 0.18); border-color: rgba(212, 212, 216, 0.32); --block-glow-color: #a1a1aa; }
-.bkal-grid-card.is-gcal-9 { background: rgba(99, 102, 241, 0.22); border-color: rgba(165, 180, 252, 0.38); --block-glow-color: #6366f1; }
-.bkal-grid-card.is-gcal-10 { background: rgba(16, 185, 129, 0.2); border-color: rgba(110, 231, 183, 0.36); --block-glow-color: #10b981; }
-.bkal-grid-card.is-gcal-11 { background: rgba(244, 63, 94, 0.2); border-color: rgba(253, 164, 175, 0.36); --block-glow-color: #f43f5e; }
+.bkal-grid-card.is-gcal-1 { --slot-fill: rgba(129, 140, 248, 0.2); background: var(--slot-fill); border-color: rgba(165, 180, 252, 0.36); --block-glow-color: #818cf8; }
+.bkal-grid-card.is-gcal-2 { --slot-fill: rgba(52, 211, 153, 0.18); background: var(--slot-fill); border-color: rgba(110, 231, 183, 0.34); --block-glow-color: #34d399; }
+.bkal-grid-card.is-gcal-3 { --slot-fill: rgba(192, 132, 252, 0.2); background: var(--slot-fill); border-color: rgba(216, 180, 254, 0.36); --block-glow-color: #c084fc; }
+.bkal-grid-card.is-gcal-4 { --slot-fill: rgba(251, 113, 133, 0.2); background: var(--slot-fill); border-color: rgba(253, 164, 175, 0.36); --block-glow-color: #fb7185; }
+.bkal-grid-card.is-gcal-5 { --slot-fill: rgba(251, 191, 36, 0.19); background: var(--slot-fill); border-color: rgba(252, 211, 77, 0.36); --block-glow-color: #fbbf24; }
+.bkal-grid-card.is-gcal-6 { --slot-fill: rgba(251, 146, 60, 0.2); background: var(--slot-fill); border-color: rgba(253, 186, 116, 0.36); --block-glow-color: #fb923c; }
+.bkal-grid-card.is-gcal-7 { --slot-fill: rgba(56, 189, 248, 0.2); background: var(--slot-fill); border-color: rgba(125, 211, 252, 0.36); --block-glow-color: #0ea5e9; }
+.bkal-grid-card.is-gcal-8 { --slot-fill: rgba(161, 161, 170, 0.18); background: var(--slot-fill); border-color: rgba(212, 212, 216, 0.32); --block-glow-color: #a1a1aa; }
+.bkal-grid-card.is-gcal-9 { --slot-fill: rgba(99, 102, 241, 0.22); background: var(--slot-fill); border-color: rgba(165, 180, 252, 0.38); --block-glow-color: #6366f1; }
+.bkal-grid-card.is-gcal-10 { --slot-fill: rgba(16, 185, 129, 0.2); background: var(--slot-fill); border-color: rgba(110, 231, 183, 0.36); --block-glow-color: #10b981; }
+.bkal-grid-card.is-gcal-11 { --slot-fill: rgba(244, 63, 94, 0.2); background: var(--slot-fill); border-color: rgba(253, 164, 175, 0.36); --block-glow-color: #f43f5e; }
 
 html[data-scheme="light"] .bkal-grid-card.is-gcal-1,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-1,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-1 { background: rgba(121, 134, 203, 0.14); border-color: rgba(121, 134, 203, 0.36); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-1 { --slot-fill: rgba(121, 134, 203, 0.14); background: var(--slot-fill); border-color: rgba(121, 134, 203, 0.36); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-2,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-2,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-2 { background: rgba(51, 182, 121, 0.13); border-color: rgba(51, 182, 121, 0.36); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-2 { --slot-fill: rgba(51, 182, 121, 0.13); background: var(--slot-fill); border-color: rgba(51, 182, 121, 0.36); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-3,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-3,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-3 { background: rgba(142, 36, 170, 0.11); border-color: rgba(142, 36, 170, 0.32); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-3 { --slot-fill: rgba(142, 36, 170, 0.11); background: var(--slot-fill); border-color: rgba(142, 36, 170, 0.32); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-4,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-4,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-4 { background: rgba(230, 124, 115, 0.15); border-color: rgba(230, 124, 115, 0.38); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-4 { --slot-fill: rgba(230, 124, 115, 0.15); background: var(--slot-fill); border-color: rgba(230, 124, 115, 0.38); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-5,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-5,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-5 { background: rgba(246, 191, 38, 0.16); border-color: rgba(212, 155, 16, 0.38); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-5 { --slot-fill: rgba(246, 191, 36, 0.16); background: var(--slot-fill); border-color: rgba(212, 155, 16, 0.38); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-6,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-6,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-6 { background: rgba(244, 81, 30, 0.12); border-color: rgba(244, 81, 30, 0.34); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-6 { --slot-fill: rgba(244, 81, 30, 0.12); background: var(--slot-fill); border-color: rgba(244, 81, 30, 0.34); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-7,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-7,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-7 { background: rgba(3, 155, 229, 0.13); border-color: rgba(3, 155, 229, 0.34); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-7 { --slot-fill: rgba(3, 155, 229, 0.13); background: var(--slot-fill); border-color: rgba(3, 155, 229, 0.34); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-8,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-8,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-8 { background: rgba(97, 97, 97, 0.11); border-color: rgba(97, 97, 97, 0.3); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-8 { --slot-fill: rgba(97, 97, 97, 0.11); background: var(--slot-fill); border-color: rgba(97, 97, 97, 0.3); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-9,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-9,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-9 { background: rgba(63, 81, 181, 0.12); border-color: rgba(63, 81, 181, 0.34); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-9 { --slot-fill: rgba(63, 81, 181, 0.12); background: var(--slot-fill); border-color: rgba(63, 81, 181, 0.34); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-10,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-10,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-10 { background: rgba(11, 128, 67, 0.12); border-color: rgba(11, 128, 67, 0.34); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-10 { --slot-fill: rgba(11, 128, 67, 0.12); background: var(--slot-fill); border-color: rgba(11, 128, 67, 0.34); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-11,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-11,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-11 { background: rgba(213, 0, 0, 0.1); border-color: rgba(213, 0, 0, 0.3); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-11 { --slot-fill: rgba(213, 0, 0, 0.1); background: var(--slot-fill); border-color: rgba(213, 0, 0, 0.3); }
 
 .bkal-grid-top {
   display: flex;

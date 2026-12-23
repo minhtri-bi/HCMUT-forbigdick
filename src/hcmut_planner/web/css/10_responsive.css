@@ -101,6 +101,10 @@
   }
 
   .filter-bar::before {
+    background: var(--surface-panel);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    border-color: var(--glass-border);
     border-bottom: none;
     box-shadow: none;
   }

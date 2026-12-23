@@ -1097,7 +1097,7 @@
   flex-wrap: wrap;
   min-height: 44px;
   padding: 5px 12px;
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   background: var(--table-head-bg);
   border-bottom: 1px solid var(--hairline-strong);
 }
@@ -2098,35 +2098,31 @@ body.is-instant-stage-switch .stage-view:not([hidden]) {
 
 /* 5 Semantic Timetable Course Roles */
 .slot-d1_keep {
-  background: var(--slot-d1-bg);
+  --slot-fill: var(--slot-d1-bg); background: var(--slot-fill);
   border: 1px solid var(--slot-d1-border);
   color: var(--slot-d1-ink);
   --block-glow-color: var(--accent);
 }
-
 .slot-d1_swap {
-  background: var(--slot-swap-bg);
+  --slot-fill: var(--slot-swap-bg); background: var(--slot-fill);
   border: 1px solid var(--slot-swap-border);
   color: var(--amber-ink);
   --block-glow-color: var(--amber);
 }
-
 .slot-focus {
-  background: var(--slot-focus-bg);
+  --slot-fill: var(--slot-focus-bg); background: var(--slot-fill);
   border: 1px solid var(--slot-focus-border);
   color: var(--emerald-ink);
   --block-glow-color: var(--emerald);
 }
-
 .slot-retake {
-  background: var(--slot-retake-bg);
+  --slot-fill: var(--slot-retake-bg); background: var(--slot-fill);
   border: 1px solid var(--slot-retake-border);
   color: var(--rose-ink);
   --block-glow-color: var(--rose);
 }
-
 .slot-light {
-  background: var(--slot-light-bg);
+  --slot-fill: var(--slot-light-bg); background: var(--slot-fill);
   border: 1px solid var(--slot-light-border);
   color: var(--teal-ink);
   --block-glow-color: var(--teal);
@@ -2922,57 +2918,50 @@ html[data-theme="swiss-ash"] .seat-lvl-4 {
 }
 
 .slot-custom.is-cb-violet {
-  background: rgba(139, 92, 246, 0.18);
+  --slot-fill: rgba(139, 92, 246, 0.18); background: var(--slot-fill);
   border-color: rgba(167, 139, 250, 0.5);
   color: #ddd6fe;
 }
-
 .slot-custom.is-cb-emerald {
-  background: var(--emerald-soft);
+  --slot-fill: var(--emerald-soft); background: var(--slot-fill);
   border-color: var(--emerald-border);
   color: var(--emerald-ink);
 }
-
 .slot-custom.is-cb-amber {
-  background: var(--amber-soft);
+  --slot-fill: var(--amber-soft); background: var(--slot-fill);
   border-color: var(--amber-border);
   color: var(--amber-ink);
 }
-
 .slot-custom.is-cb-rose {
-  background: var(--rose-soft);
+  --slot-fill: var(--rose-soft); background: var(--slot-fill);
   border-color: var(--rose-border);
   color: var(--rose-ink);
 }
-
 .slot-custom.is-cb-cobalt {
-  background: var(--accent-soft);
+  --slot-fill: var(--accent-soft); background: var(--slot-fill);
   border-color: var(--accent-border);
   color: var(--accent-ink);
 }
-
 .slot-custom.is-cb-slate,
 .slot-custom.is-cb-busy {
-  background: rgba(161, 161, 170, 0.14);
+  --slot-fill: rgba(161, 161, 170, 0.14); background: var(--slot-fill);
   border-color: rgba(161, 161, 170, 0.38);
   color: var(--ink-secondary);
 }
-
 html[data-scheme="light"] .slot-custom.is-cb-violet,
 html[data-theme="warm-paper"] .slot-custom.is-cb-violet,
 html[data-theme="swiss-ash"] .slot-custom.is-cb-violet {
-  background: rgba(124, 58, 237, 0.12);
+  --slot-fill: rgba(124, 58, 237, 0.12); background: var(--slot-fill);
   border-color: rgba(124, 58, 237, 0.48);
   color: #5b21b6;
 }
-
 html[data-scheme="light"] .slot-custom.is-cb-slate,
 html[data-scheme="light"] .slot-custom.is-cb-busy,
 html[data-theme="warm-paper"] .slot-custom.is-cb-slate,
 html[data-theme="warm-paper"] .slot-custom.is-cb-busy,
 html[data-theme="swiss-ash"] .slot-custom.is-cb-slate,
 html[data-theme="swiss-ash"] .slot-custom.is-cb-busy {
-  background: rgba(82, 82, 91, 0.12);
+  --slot-fill: rgba(82, 82, 91, 0.12); background: var(--slot-fill);
   border-color: rgba(82, 82, 91, 0.42);
   color: var(--ink-secondary);
 }

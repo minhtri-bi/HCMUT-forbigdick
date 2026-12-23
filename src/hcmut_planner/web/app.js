@@ -2513,26 +2513,26 @@
     let splash = -Infinity, boost = -Infinity, jump = -Infinity, shuttleOffset = 0;
     const ambientStops = {
       day: {
-        body: "#b9e2ec", recessed: "#d2edf2", pane: "#edf8fa", card: "#fbfeff",
-        hover: "#ffffff", float: "#ffffff", control: "#e4f3f6", table: "#dff1f4",
-        head: "#c9e8ed", ink: "#17313c", phase: "#5caec1",
+        body: "#0b1a20", recessed: "#0e1d24", pane: "#11222a", card: "#182931",
+        "card-hover": "#213640", float: "#243b46", control: "#13262e", table: "#0a171d",
+        head: "#14272f", ink: "#e6f4f8", inkLight: "#142a33", phase: "#5caec1",
       },
       dusk: {
-        body: "#75483d", recessed: "#2c2023", pane: "#3c292b", card: "#4d3030",
-        hover: "#5b3936", float: "#624039", control: "#352629", table: "#281d23",
-        head: "#54352f", ink: "#ffe0bd", phase: "#e29a57",
+        body: "#1b1210", recessed: "#211614", pane: "#271a18", card: "#2f1f1d",
+        "card-hover": "#3c2926", float: "#422d29", control: "#241917", table: "#191110",
+        head: "#2d1f1d", ink: "#ffeed9", inkLight: "#36221c", phase: "#e29a57",
       },
       night: {
-        body: "#081723", recessed: "#0a1521", pane: "#102131", card: "#172b3d",
-        hover: "#203950", float: "#28445b", control: "#112337", table: "#091724",
-        head: "#162a3e", ink: "#eaf6ff", phase: "#82caff",
+        body: "#08121c", recessed: "#0a1521", pane: "#102131", card: "#172b3d",
+        "card-hover": "#203950", float: "#28445b", control: "#112337", table: "#091724",
+        head: "#162a3e", ink: "#eaf6ff", inkLight: "#152233", phase: "#82caff",
       },
     };
     const ambientSurfaceNames = [
       ["recessed", "--glass-recessed"],
       ["pane", "--glass-pane"],
       ["card", "--card-bg"],
-      ["hover", "--card-bg-hover"],
+      ["card-hover", "--card-bg-hover"],
       ["float", "--surface-float"],
       ["control", "--control-bg"],
       ["table", "--table-bg"],
@@ -2551,26 +2551,23 @@
         ])
       );
       const isDark = root.dataset.scheme !== "light";
-      const unit = Math.max(0, Math.min(1, shade / 2));
-      const bodyMix = isDark ? 0.72 - unit * 0.26 : 0.02 + unit * 0.82;
-      const paneMix = isDark ? 0.56 - unit * 0.20 : 0.02 + unit * 0.78;
-      const cardMix = isDark ? 0.44 - unit * 0.14 : 0.01 + unit * 0.70;
-      const inkMix = isDark ? 0.72 - unit * 0.50 : unit * 0.84;
       const rootStyle = getComputedStyle(root);
       const base = (name) => rootStyle.getPropertyValue(name).trim();
       const mix = (color, amount, original) =>
         `color-mix(in srgb, ${color} ${Math.round(amount * 100)}%, ${base(original)})`;
-      root.style.setProperty("--campus-canvas", palette.body);
+      const phaseInk = isDark ? palette.ink : palette.inkLight;
+      root.style.setProperty("--campus-canvas", mix(palette.phase, isDark ? 0.12 : 0.08, "--canvas"));
       root.style.setProperty("--campus-mesh", "none");
       root.style.setProperty("--campus-phase-color", palette.phase);
-      root.style.setProperty("--campus-ink", mix(palette.ink, inkMix, "--ink"));
-      root.style.setProperty("--campus-ink-secondary", mix(palette.ink, Math.max(0.15, inkMix * 0.82), "--ink-secondary"));
-      root.style.setProperty("--campus-ink-muted", mix(palette.ink, Math.max(0.12, inkMix * 0.70), "--ink-muted"));
+      root.style.setProperty("--campus-ink", mix(phaseInk, isDark ? 0.24 : 0.28, "--ink"));
+      root.style.setProperty("--campus-ink-secondary", mix(phaseInk, isDark ? 0.18 : 0.22, "--ink-secondary"));
+      root.style.setProperty("--campus-ink-muted", mix(phaseInk, isDark ? 0.14 : 0.18, "--ink-muted"));
       ambientSurfaceNames.forEach(([key, original]) => {
-        const amount = key === "recessed" || key === "pane" ? paneMix : key === "card" || key === "hover" ? cardMix : bodyMix;
-        root.style.setProperty(`--campus-${key}`, mix(palette[key], amount, original));
+        const surfTarget = isDark ? palette[key] : palette.phase;
+        const amount = isDark ? 0.22 : 0.06;
+        root.style.setProperty(`--campus-${key}`, mix(surfTarget, amount, original));
       });
-      const ink = hexToRgb(palette.ink);
+      const ink = hexToRgb(phaseInk);
       root.style.setProperty("--campus-border", rgbaStr(ink, isDark ? 0.22 : 0.20));
       root.style.setProperty("--campus-border-strong", rgbaStr(ink, isDark ? 0.36 : 0.30));
       root.style.setProperty("--campus-hairline", rgbaStr(ink, isDark ? 0.16 : 0.13));
@@ -2767,7 +2764,10 @@
       }
       scene.hidden = false;
       const height = life.clientHeight;
-      if (!height) return;
+      if (!height) {
+        scene.hidden = true;
+        return;
+      }
       const width = Math.max(512, Math.min(1200, Math.round(life.clientWidth * 100 / height)));
       const rows = Math.round(scene.clientHeight * 120 / height);
       if (landscape.width !== width) landscape.width = width;
@@ -2804,6 +2804,7 @@
 
     glass.addEventListener("input", applyGlass);
     glass.addEventListener("change", () => {
+      if (!preferenceKey) return;
       try {
         localStorage.setItem(`${preferenceKey}.glass`, glass.value);
       } catch {
@@ -2825,7 +2826,11 @@
         refresh();
       }
     });
-    atlas.onload = atlas.onerror = refresh;
+    atlas.onload = refresh;
+    atlas.onerror = () => {
+      selectedSite = null;
+      refresh();
+    };
     const size = new ResizeObserver(refresh);
     size.observe(life);
     size.observe(scene);
@@ -19627,7 +19632,8 @@
     const local = Date.now() + 7 * 3600000;
     const soon = days?.includes(new Date(local).toISOString().slice(0, 10)) ||
       days?.includes(new Date(local + 86400000).toISOString().slice(0, 10));
-    document.querySelector(".campus-wish").hidden = !soon;
+    const wish = document.querySelector(".campus-wish");
+    if (wish) wish.hidden = !soon;
   }
 
   function resetExamSchedule() {

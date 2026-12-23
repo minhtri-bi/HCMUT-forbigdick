@@ -5733,11 +5733,6 @@ body.is-landing {
   image-rendering: pixelated;
 }
 
-/* Keep the campus signature visible at the workspace edge, not through its reading surfaces. */
-html body:not(.is-landing) .campus-scene canvas {
-  opacity: 0.3;
-}
-
 .campus-scene .campus-life {
   height: var(--campus-height);
 }
@@ -5853,8 +5848,8 @@ html body:not(.is-landing) .campus-scene canvas {
 body[data-app-mode="planner"] .campus-scene[data-glass]:not([hidden]) ~ .app-shell .stage::before,
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell .bkal-preview-pane:has(.bkal-week-grid-wrap:not([hidden])) {
   background: linear-gradient(135deg, var(--specular-rim-soft), transparent 44%), var(--campus-glass);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+  -webkit-backdrop-filter: blur(6px) saturate(115%);
+  backdrop-filter: blur(6px) saturate(115%);
   border-color: var(--glass-border-strong);
   box-shadow: var(--shadow-sm);
 }
@@ -5872,7 +5867,7 @@ body[data-app-mode="planner"] .campus-scene[data-glass]:not([hidden]) ~ .app-she
 }
 
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell .bkal-week-grid-wrap {
-  background: var(--table-bg);
+  background: transparent;
   --hairline: var(--glass-border-strong);
 }
 
@@ -5882,8 +5877,24 @@ body[data-app-mode="planner"] .campus-scene[data-glass]:not([hidden]) ~ .app-she
   --table-head-bg: var(--campus-label);
 }
 
-.campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.timetable-grid, .bkal-week-grid) td:has(.slot-block, .bkal-grid-card) {
-  background: var(--table-bg);
+.campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.slot-block, .bkal-grid-card) {
+  background: linear-gradient(var(--slot-fill, var(--accent-soft)), var(--slot-fill, var(--accent-soft))), var(--table-bg);
+}
+
+:is(.timetable-grid, .bkal-week-grid) thead tr:first-child th:first-child {
+  border-top-left-radius: calc(var(--radius-md) - 1px);
+}
+
+:is(.timetable-grid, .bkal-week-grid) thead tr:first-child th:last-child {
+  border-top-right-radius: calc(var(--radius-md) - 1px);
+}
+
+:is(.timetable-grid, .bkal-week-grid) tbody tr:last-child td:first-child {
+  border-bottom-left-radius: calc(var(--radius-md) - 1px);
+}
+
+:is(.timetable-grid, .bkal-week-grid) tbody tr:last-child td:last-child {
+  border-bottom-right-radius: calc(var(--radius-md) - 1px);
 }
 
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell :is(.stage-bar, .calendar-foot-bar, .bkal-preview-head) {
@@ -5896,7 +5907,7 @@ body[data-app-mode="planner"] .campus-scene[data-glass]:not([hidden]) ~ .app-she
 }
 
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell .calendar-foot-bar {
-  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
 }
 
 @media (min-width: 1280px) {
@@ -9057,7 +9068,7 @@ body.is-landing .landing-auth-card {
   flex-wrap: wrap;
   min-height: 44px;
   padding: 5px 12px;
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   background: var(--table-head-bg);
   border-bottom: 1px solid var(--hairline-strong);
 }
@@ -10058,35 +10069,31 @@ body.is-instant-stage-switch .stage-view:not([hidden]) {
 
 /* 5 Semantic Timetable Course Roles */
 .slot-d1_keep {
-  background: var(--slot-d1-bg);
+  --slot-fill: var(--slot-d1-bg); background: var(--slot-fill);
   border: 1px solid var(--slot-d1-border);
   color: var(--slot-d1-ink);
   --block-glow-color: var(--accent);
 }
-
 .slot-d1_swap {
-  background: var(--slot-swap-bg);
+  --slot-fill: var(--slot-swap-bg); background: var(--slot-fill);
   border: 1px solid var(--slot-swap-border);
   color: var(--amber-ink);
   --block-glow-color: var(--amber);
 }
-
 .slot-focus {
-  background: var(--slot-focus-bg);
+  --slot-fill: var(--slot-focus-bg); background: var(--slot-fill);
   border: 1px solid var(--slot-focus-border);
   color: var(--emerald-ink);
   --block-glow-color: var(--emerald);
 }
-
 .slot-retake {
-  background: var(--slot-retake-bg);
+  --slot-fill: var(--slot-retake-bg); background: var(--slot-fill);
   border: 1px solid var(--slot-retake-border);
   color: var(--rose-ink);
   --block-glow-color: var(--rose);
 }
-
 .slot-light {
-  background: var(--slot-light-bg);
+  --slot-fill: var(--slot-light-bg); background: var(--slot-fill);
   border: 1px solid var(--slot-light-border);
   color: var(--teal-ink);
   --block-glow-color: var(--teal);
@@ -10882,57 +10889,50 @@ html[data-theme="swiss-ash"] .seat-lvl-4 {
 }
 
 .slot-custom.is-cb-violet {
-  background: rgba(139, 92, 246, 0.18);
+  --slot-fill: rgba(139, 92, 246, 0.18); background: var(--slot-fill);
   border-color: rgba(167, 139, 250, 0.5);
   color: #ddd6fe;
 }
-
 .slot-custom.is-cb-emerald {
-  background: var(--emerald-soft);
+  --slot-fill: var(--emerald-soft); background: var(--slot-fill);
   border-color: var(--emerald-border);
   color: var(--emerald-ink);
 }
-
 .slot-custom.is-cb-amber {
-  background: var(--amber-soft);
+  --slot-fill: var(--amber-soft); background: var(--slot-fill);
   border-color: var(--amber-border);
   color: var(--amber-ink);
 }
-
 .slot-custom.is-cb-rose {
-  background: var(--rose-soft);
+  --slot-fill: var(--rose-soft); background: var(--slot-fill);
   border-color: var(--rose-border);
   color: var(--rose-ink);
 }
-
 .slot-custom.is-cb-cobalt {
-  background: var(--accent-soft);
+  --slot-fill: var(--accent-soft); background: var(--slot-fill);
   border-color: var(--accent-border);
   color: var(--accent-ink);
 }
-
 .slot-custom.is-cb-slate,
 .slot-custom.is-cb-busy {
-  background: rgba(161, 161, 170, 0.14);
+  --slot-fill: rgba(161, 161, 170, 0.14); background: var(--slot-fill);
   border-color: rgba(161, 161, 170, 0.38);
   color: var(--ink-secondary);
 }
-
 html[data-scheme="light"] .slot-custom.is-cb-violet,
 html[data-theme="warm-paper"] .slot-custom.is-cb-violet,
 html[data-theme="swiss-ash"] .slot-custom.is-cb-violet {
-  background: rgba(124, 58, 237, 0.12);
+  --slot-fill: rgba(124, 58, 237, 0.12); background: var(--slot-fill);
   border-color: rgba(124, 58, 237, 0.48);
   color: #5b21b6;
 }
-
 html[data-scheme="light"] .slot-custom.is-cb-slate,
 html[data-scheme="light"] .slot-custom.is-cb-busy,
 html[data-theme="warm-paper"] .slot-custom.is-cb-slate,
 html[data-theme="warm-paper"] .slot-custom.is-cb-busy,
 html[data-theme="swiss-ash"] .slot-custom.is-cb-slate,
 html[data-theme="swiss-ash"] .slot-custom.is-cb-busy {
-  background: rgba(82, 82, 91, 0.12);
+  --slot-fill: rgba(82, 82, 91, 0.12); background: var(--slot-fill);
   border-color: rgba(82, 82, 91, 0.42);
   color: var(--ink-secondary);
 }
@@ -18020,7 +18020,7 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
 .bkal-week-grid td {
   border-right: 1px solid var(--hairline);
   border-bottom: 1px solid var(--hairline);
-  padding: 2.5px;
+  padding: 3px;
   vertical-align: top;
   height: 38px;
 }
@@ -18060,7 +18060,7 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
 }
 
 .bkal-week-grid .tt-cell-merged {
-  padding: 2.5px;
+  padding: 3px;
   height: 1px;
 }
 
@@ -18072,7 +18072,8 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
   padding: 5px 6px;
   border-radius: 9px;
   border: 1px solid var(--accent-border);
-  background: var(--accent-soft);
+  --slot-fill: var(--accent-soft);
+  background: var(--slot-fill);
   text-decoration: none;
   color: var(--ink);
   font-size: var(--fs-grid-tag);
@@ -18099,51 +18100,51 @@ body.is-bkalendar-mode .stage-scroll.is-busy {
   }
 }
 
-.bkal-grid-card.is-gcal-1 { background: rgba(129, 140, 248, 0.2); border-color: rgba(165, 180, 252, 0.36); --block-glow-color: #818cf8; }
-.bkal-grid-card.is-gcal-2 { background: rgba(52, 211, 153, 0.18); border-color: rgba(110, 231, 183, 0.34); --block-glow-color: #34d399; }
-.bkal-grid-card.is-gcal-3 { background: rgba(192, 132, 252, 0.2); border-color: rgba(216, 180, 254, 0.36); --block-glow-color: #c084fc; }
-.bkal-grid-card.is-gcal-4 { background: rgba(251, 113, 133, 0.2); border-color: rgba(253, 164, 175, 0.36); --block-glow-color: #fb7185; }
-.bkal-grid-card.is-gcal-5 { background: rgba(251, 191, 36, 0.19); border-color: rgba(252, 211, 77, 0.36); --block-glow-color: #fbbf24; }
-.bkal-grid-card.is-gcal-6 { background: rgba(251, 146, 60, 0.2); border-color: rgba(253, 186, 116, 0.36); --block-glow-color: #fb923c; }
-.bkal-grid-card.is-gcal-7 { background: rgba(56, 189, 248, 0.2); border-color: rgba(125, 211, 252, 0.36); --block-glow-color: #0ea5e9; }
-.bkal-grid-card.is-gcal-8 { background: rgba(161, 161, 170, 0.18); border-color: rgba(212, 212, 216, 0.32); --block-glow-color: #a1a1aa; }
-.bkal-grid-card.is-gcal-9 { background: rgba(99, 102, 241, 0.22); border-color: rgba(165, 180, 252, 0.38); --block-glow-color: #6366f1; }
-.bkal-grid-card.is-gcal-10 { background: rgba(16, 185, 129, 0.2); border-color: rgba(110, 231, 183, 0.36); --block-glow-color: #10b981; }
-.bkal-grid-card.is-gcal-11 { background: rgba(244, 63, 94, 0.2); border-color: rgba(253, 164, 175, 0.36); --block-glow-color: #f43f5e; }
+.bkal-grid-card.is-gcal-1 { --slot-fill: rgba(129, 140, 248, 0.2); background: var(--slot-fill); border-color: rgba(165, 180, 252, 0.36); --block-glow-color: #818cf8; }
+.bkal-grid-card.is-gcal-2 { --slot-fill: rgba(52, 211, 153, 0.18); background: var(--slot-fill); border-color: rgba(110, 231, 183, 0.34); --block-glow-color: #34d399; }
+.bkal-grid-card.is-gcal-3 { --slot-fill: rgba(192, 132, 252, 0.2); background: var(--slot-fill); border-color: rgba(216, 180, 254, 0.36); --block-glow-color: #c084fc; }
+.bkal-grid-card.is-gcal-4 { --slot-fill: rgba(251, 113, 133, 0.2); background: var(--slot-fill); border-color: rgba(253, 164, 175, 0.36); --block-glow-color: #fb7185; }
+.bkal-grid-card.is-gcal-5 { --slot-fill: rgba(251, 191, 36, 0.19); background: var(--slot-fill); border-color: rgba(252, 211, 77, 0.36); --block-glow-color: #fbbf24; }
+.bkal-grid-card.is-gcal-6 { --slot-fill: rgba(251, 146, 60, 0.2); background: var(--slot-fill); border-color: rgba(253, 186, 116, 0.36); --block-glow-color: #fb923c; }
+.bkal-grid-card.is-gcal-7 { --slot-fill: rgba(56, 189, 248, 0.2); background: var(--slot-fill); border-color: rgba(125, 211, 252, 0.36); --block-glow-color: #0ea5e9; }
+.bkal-grid-card.is-gcal-8 { --slot-fill: rgba(161, 161, 170, 0.18); background: var(--slot-fill); border-color: rgba(212, 212, 216, 0.32); --block-glow-color: #a1a1aa; }
+.bkal-grid-card.is-gcal-9 { --slot-fill: rgba(99, 102, 241, 0.22); background: var(--slot-fill); border-color: rgba(165, 180, 252, 0.38); --block-glow-color: #6366f1; }
+.bkal-grid-card.is-gcal-10 { --slot-fill: rgba(16, 185, 129, 0.2); background: var(--slot-fill); border-color: rgba(110, 231, 183, 0.36); --block-glow-color: #10b981; }
+.bkal-grid-card.is-gcal-11 { --slot-fill: rgba(244, 63, 94, 0.2); background: var(--slot-fill); border-color: rgba(253, 164, 175, 0.36); --block-glow-color: #f43f5e; }
 
 html[data-scheme="light"] .bkal-grid-card.is-gcal-1,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-1,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-1 { background: rgba(121, 134, 203, 0.14); border-color: rgba(121, 134, 203, 0.36); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-1 { --slot-fill: rgba(121, 134, 203, 0.14); background: var(--slot-fill); border-color: rgba(121, 134, 203, 0.36); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-2,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-2,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-2 { background: rgba(51, 182, 121, 0.13); border-color: rgba(51, 182, 121, 0.36); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-2 { --slot-fill: rgba(51, 182, 121, 0.13); background: var(--slot-fill); border-color: rgba(51, 182, 121, 0.36); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-3,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-3,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-3 { background: rgba(142, 36, 170, 0.11); border-color: rgba(142, 36, 170, 0.32); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-3 { --slot-fill: rgba(142, 36, 170, 0.11); background: var(--slot-fill); border-color: rgba(142, 36, 170, 0.32); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-4,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-4,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-4 { background: rgba(230, 124, 115, 0.15); border-color: rgba(230, 124, 115, 0.38); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-4 { --slot-fill: rgba(230, 124, 115, 0.15); background: var(--slot-fill); border-color: rgba(230, 124, 115, 0.38); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-5,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-5,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-5 { background: rgba(246, 191, 38, 0.16); border-color: rgba(212, 155, 16, 0.38); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-5 { --slot-fill: rgba(246, 191, 36, 0.16); background: var(--slot-fill); border-color: rgba(212, 155, 16, 0.38); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-6,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-6,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-6 { background: rgba(244, 81, 30, 0.12); border-color: rgba(244, 81, 30, 0.34); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-6 { --slot-fill: rgba(244, 81, 30, 0.12); background: var(--slot-fill); border-color: rgba(244, 81, 30, 0.34); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-7,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-7,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-7 { background: rgba(3, 155, 229, 0.13); border-color: rgba(3, 155, 229, 0.34); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-7 { --slot-fill: rgba(3, 155, 229, 0.13); background: var(--slot-fill); border-color: rgba(3, 155, 229, 0.34); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-8,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-8,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-8 { background: rgba(97, 97, 97, 0.11); border-color: rgba(97, 97, 97, 0.3); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-8 { --slot-fill: rgba(97, 97, 97, 0.11); background: var(--slot-fill); border-color: rgba(97, 97, 97, 0.3); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-9,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-9,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-9 { background: rgba(63, 81, 181, 0.12); border-color: rgba(63, 81, 181, 0.34); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-9 { --slot-fill: rgba(63, 81, 181, 0.12); background: var(--slot-fill); border-color: rgba(63, 81, 181, 0.34); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-10,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-10,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-10 { background: rgba(11, 128, 67, 0.12); border-color: rgba(11, 128, 67, 0.34); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-10 { --slot-fill: rgba(11, 128, 67, 0.12); background: var(--slot-fill); border-color: rgba(11, 128, 67, 0.34); }
 html[data-scheme="light"] .bkal-grid-card.is-gcal-11,
 html[data-theme="warm-paper"] .bkal-grid-card.is-gcal-11,
-html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-11 { background: rgba(213, 0, 0, 0.1); border-color: rgba(213, 0, 0, 0.3); }
+html[data-theme="swiss-ash"] .bkal-grid-card.is-gcal-11 { --slot-fill: rgba(213, 0, 0, 0.1); background: var(--slot-fill); border-color: rgba(213, 0, 0, 0.3); }
 
 .bkal-grid-top {
   display: flex;
@@ -22973,6 +22974,10 @@ body.is-roadmap-mode .roadmap-blocks-grid {
   }
 
   .filter-bar::before {
+    background: var(--surface-panel);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    border-color: var(--glass-border);
     border-bottom: none;
     box-shadow: none;
   }

@@ -424,7 +424,8 @@
     const local = Date.now() + 7 * 3600000;
     const soon = days?.includes(new Date(local).toISOString().slice(0, 10)) ||
       days?.includes(new Date(local + 86400000).toISOString().slice(0, 10));
-    document.querySelector(".campus-wish").hidden = !soon;
+    const wish = document.querySelector(".campus-wish");
+    if (wish) wish.hidden = !soon;
   }
 
   function resetExamSchedule() {
