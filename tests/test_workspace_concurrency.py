@@ -570,9 +570,15 @@ def test_playwright_roadmap_snapshot(local_app: Any) -> None:
         eligible = [b for b in blocks if any(c["status"] == "eligible" for c in b["courses"])]
         block = min(eligible, key=lambda b: sum(c["status"] == "eligible" for c in b["courses"]))
         card = page.locator(f'[data-roadmap-block="{block["category"]}"]')
+        expected_codes = {c["code"] for c in block["courses"] if c["status"] == "eligible"}
         if card.get_attribute("aria-expanded") == "true":
             card.click()
-        with page.expect_response(endpoint) as hit:
+        with page.expect_response(
+            lambda r: (
+                r.url == endpoint
+                and bool(set((r.request.post_data_json or {}).get("codes", [])) & expected_codes)
+            )
+        ) as hit:
             card.click()
         response = hit.value
         body = response.request.post_data_json

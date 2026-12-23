@@ -2053,9 +2053,12 @@
   function runWithViewTransition(updateFn) {
     if (typeof document.startViewTransition === "function" && !prefersReducedMotion()) {
       try {
-        document.startViewTransition(() => {
+        const vt = document.startViewTransition(() => {
           updateFn();
         });
+        vt?.ready?.catch(() => {});
+        vt?.finished?.catch(() => {});
+        vt?.updateCallbackDone?.catch(() => {});
         return;
       } catch {
         // Fallback synchronously if document is hidden or transition rejected.

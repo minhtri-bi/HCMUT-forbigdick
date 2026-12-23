@@ -207,7 +207,7 @@ def test_quick_refresh_cross_term_switches_to_new_open_term_and_emits_full_scan_
 
 
 def test_quick_refresh_off_season_all_closed_falls_back_to_existing_workspace_dot() -> None:
-    """Phase 2.2: When all dots are closed and no explicit hint is given, preserve existing workspace dot."""
+    """When all dots are closed and no hint is given, pick newest closed dot; explicit hint stays pinned."""
     form_html = "<html><tr onclick='getDanhSachDotDK(this, 710)'><td>HK262</td></tr></html>"
     dots_710 = (
         "<table>"
@@ -227,8 +227,20 @@ def test_quick_refresh_off_season_all_closed_falls_back_to_existing_workspace_do
         client=http_closed,  # type: ignore[arg-type]
         initial_form_html=form_html,
     )
-    assert ws_out.dot_dk_name == "HK262_D1"
+    assert ws_out.dot_dk_name == "HK262_D2"
     assert ws_out.dot_is_open is False
+
+    http_pin = _StubQuickHttp(form_html=form_html, home_html="", dots_by_hk={"710": dots_710})
+    ws_pin = _quick_refresh_dkmh_via_http(
+        quick_codes=("CO2039",),
+        existing_workspace=ws,
+        storage_state=None,
+        target_dot_hint="HK262_D1",
+        client=http_pin,  # type: ignore[arg-type]
+        initial_form_html=form_html,
+    )
+    assert ws_pin.dot_dk_name == "HK262_D1"
+    assert ws_pin.dot_is_open is False
 
 
 def test_hocky_710_fallback_emits_zero_pii_warning_logs(caplog: pytest.LogCaptureFixture) -> None:
