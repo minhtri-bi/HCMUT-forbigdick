@@ -1,5 +1,17 @@
 [
   {
+    "id": "2026-12-23-trong-nen-khuon-vien-tu-nhan",
+    "deployed_at": "2026-12-23T19:40:17+07:00",
+    "title": "Trong nền khuôn viên, tự nhận đợt ĐKMH mới nhất & sửa xuất lịch nhanh",
+    "bullets": [
+      "Nền khuôn viên & Thời khóa biểu: bỏ lớp làm mờ nền sân trường trong workspace, đồng bộ bán kính bo góc khung lịch/khối môn học và đảm bảo độ tương phản chữ đạt chuẩn WCAG AA trên cả theme sáng lẫn tối.",
+      "Quét MyBK & Tự động nhận đợt ĐKMH: luôn ưu tiên phát hiện học kỳ và đợt đăng ký mới nhất (hỗ trợ tên đợt tiếng Việt, Đợt hiệu chỉnh/bổ sung, bỏ lưu ngầm mã đợt cũ khi quét lại).",
+      "BKalendar & Xuất lịch nhanh: tự nạp bản xem trước trước khi xuất nhanh .ics / Google Calendar từ Xếp lịch, sửa phân tích tuần lẻ/giao năm HK1 và cho phép thử lại khi tải Google OAuth lỗi.",
+      "Chia sẻ & Lộ trình: giữ đủ danh sách tuần học khi gửi mã chia sẻ sang Trợ lý ĐKMH, tự kiểm tra lại SAT cho khối đang mở khi đổi bộ lọc và dọn trạng thái tạm khi nạp lại workspace."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-20-sua-preview-va-xuat-lich-bka",
     "deployed_at": "2026-12-20T14:34:38+07:00",
     "title": "Sửa preview và xuất lịch BKalendar khi phương án thay đổi",
