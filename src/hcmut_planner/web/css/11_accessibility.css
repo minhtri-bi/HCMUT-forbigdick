@@ -829,8 +829,12 @@ html[data-effects="minimal"] *::after {
 
 .stage-tools-menu-body .export-menu-trigger {
   width: 100%;
-  justify-content: space-between;
+  justify-content: flex-start;
   min-height: 34px;
+}
+
+.stage-tools-menu-body .export-menu-trigger .export-menu-chevron {
+  margin-left: auto;
 }
 
 .stage-tools-menu-body .export-menu-popover {

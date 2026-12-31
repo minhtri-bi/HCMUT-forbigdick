@@ -714,7 +714,9 @@
 }
 
 #candidateRoleChips {
-  gap: 2.5px;
+  flex-wrap: wrap;
+  overflow-x: visible;
+  gap: 4px;
 }
 
 #candidateRoleChips .credit-chip {

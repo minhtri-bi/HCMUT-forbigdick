@@ -1214,6 +1214,12 @@ tr.steps-keep-row td {
   line-height: 1.42;
 }
 
+@media (min-width: 769px) {
+  .step-note-wrap {
+    flex-wrap: nowrap;
+  }
+}
+
 .step-note-tag {
   display: inline-flex;
   align-items: center;
@@ -1414,7 +1420,7 @@ body.is-full-canvas-mode .stage-scroll {
   border-radius: 8px;
   border: 1px solid var(--hairline-strong);
   background: var(--btn-sec-bg);
-  color: var(--ink-secondary);
+  color: var(--ink);
 }
 
 .tm-settings-toggle.is-active {

@@ -815,7 +815,9 @@
         ? triggerEl
         : document.activeElement;
     if (typeof openModal === "function") {
+      radarState.skipNextFocusSuggest = true;
       openModal(modal, resolvedTrigger, $("inpRadarCode"));
+      radarState.skipNextFocusSuggest = false;
     } else {
       modal.hidden = false;
     }
@@ -1382,6 +1384,10 @@
 
   $("btnRadarAddRule")?.addEventListener("click", handleQuickAddSubmit);
   $("inpRadarCode")?.addEventListener("focus", () => {
+    if (radarState.skipNextFocusSuggest) {
+      radarState.skipNextFocusSuggest = false;
+      return;
+    }
     const val = String($("inpRadarCode")?.value || "").trim();
     scheduleRadarSearch(val, { immediate: true });
   });
@@ -1410,7 +1416,12 @@
       renderRadarSuggest($("inpRadarCode")?.value || "", radarState.searchItems);
       return;
     }
-    if (e.key === "Escape" && radarState.suggestOpen) {
+    if (
+      e.key === "Escape" &&
+      radarState.suggestOpen &&
+      $("radarCourseSuggest") &&
+      !$("radarCourseSuggest").hidden
+    ) {
       e.preventDefault();
       e.stopPropagation();
       closeRadarSuggest();

@@ -438,12 +438,12 @@
         }
         if (cl.tight_warnings?.length) {
           footParts.push(
-            `<span class="plan-tight-note" title="Có ${cl.tight_warnings.length} lớp sát chỗ">· Sát chỗ</span>`
+            `<span class="plan-tight-note" title="Có ${cl.tight_warnings.length} lớp sát chỗ">Sát chỗ</span>`
           );
         }
         if (Number(cl.variant_count || 1) > 1) {
           footParts.push(
-            `<span class="plan-variants-chip num" title="Phương án này có ${Number(cl.variant_count)} cách xếp nhóm lớp khác nhau">· ${Number(cl.variant_count)} cách xếp</span>`
+            `<span class="plan-variants-chip num" title="Phương án này có ${Number(cl.variant_count)} cách xếp nhóm lớp khác nhau">${Number(cl.variant_count)} cách xếp</span>`
           );
         }
         if (cl.friend_match && Number(cl.friend_match.total_targets || 0) > 0) {

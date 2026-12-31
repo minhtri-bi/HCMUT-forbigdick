@@ -476,3 +476,36 @@ def test_scrim_ui_redesign_phase3_contracts() -> None:
         gpa_css.index(".gpa-axis-mark.is-btn {") : gpa_css.index(".gpa-axis-mark.is-btn {") + 180
     ]
     assert "gap: 4px;" in axis_block
+
+
+def test_live_ui_audit_wave4_polish_contracts() -> None:
+    """Guard 11 live UI audit fixes across topbar, modals, rail, roadmap, steps, and share."""
+    web_dir = Path(__file__).resolve().parents[1] / "src" / "hcmut_planner" / "web"
+    responsive = (web_dir / "css" / "10_responsive.css").read_text(encoding="utf-8")
+    controls = (web_dir / "css" / "01_basecomponents_b_controls.css").read_text(encoding="utf-8")
+    rail = (web_dir / "css" / "03a_planner_workspace_and_rail.css").read_text(encoding="utf-8")
+    roadmap = (web_dir / "css" / "08_roadmap_and_zero_credit.css").read_text(encoding="utf-8")
+    monitor = (web_dir / "css" / "09_monitor_and_radar.css").read_text(encoding="utf-8")
+    a11y = (web_dir / "css" / "11_accessibility.css").read_text(encoding="utf-8")
+    steps_css = (web_dir / "css" / "04_dkmh_steps_and_excluded.css").read_text(encoding="utf-8")
+    radar_js = (web_dir / "js" / "16_seat_radar.js").read_text(encoding="utf-8")
+    rail_js = (web_dir / "js" / "04b_rubric_summer_rails.js").read_text(encoding="utf-8")
+    index_html = (web_dir / "index.html").read_text(encoding="utf-8")
+
+    assert ".campus-trigger span {" not in responsive
+    assert "@media (min-width: 981px) and (max-width: 1100px)" in responsive
+    assert "max-width: 224px;" in monitor
+    assert (
+        "flex-wrap: wrap;"
+        in rail[rail.index("#candidateRoleChips {") : rail.index("#candidateRoleChips {") + 100]
+    )
+    assert ".rm-block-card .rm-progress-track {\n  margin-top: auto;\n}" in roadmap
+    assert ".rm-card:first-child:has(.roadmap-blocks-grid.is-sparse)" not in roadmap
+    assert "max-width: 760px;" not in roadmap
+    assert "flex-wrap: nowrap;" in steps_css
+    assert ".ui-switch-inline:has(.ui-switch-input:disabled)" in controls
+    assert "-moz-appearance: none;" in controls
+    assert 'id="shareCodeOutput" class="mono share-code-output" rows="4"' in index_html
+    assert "margin-left: auto;" in a11y[a11y.index(".export-menu-chevron {") :]
+    assert '!$("radarCourseSuggest").hidden' in radar_js
+    assert ">· ${Number(cl.variant_count)} cách xếp</span>" not in rail_js

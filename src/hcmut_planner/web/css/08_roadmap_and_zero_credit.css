@@ -79,10 +79,6 @@ body.is-roadmap-mode .roadmap-blocks-grid.is-sparse {
   justify-content: start;
 }
 
-body.is-roadmap-mode #viewRoadmap > .roadmap-card:first-child:has(.roadmap-blocks-grid.is-sparse) {
-  max-width: 760px;
-}
-
 .rm-block-card {
   display: flex;
   flex-direction: column;
@@ -93,6 +89,10 @@ body.is-roadmap-mode #viewRoadmap > .roadmap-card:first-child:has(.roadmap-block
   border: 1px solid var(--hairline);
   --block-glow-color: var(--emerald);
   transition: border-color 180ms var(--ease-out), background-color 180ms var(--ease-out), box-shadow 180ms var(--ease-out);
+}
+
+.rm-block-card .rm-progress-track {
+  margin-top: auto;
 }
 
 @media (hover: hover) and (pointer: fine) {

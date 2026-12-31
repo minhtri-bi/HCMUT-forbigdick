@@ -22,7 +22,7 @@
   font-weight: 600;
   line-height: 1.35;
   white-space: nowrap;
-  max-width: 184px;
+  max-width: 224px;
   cursor: pointer;
   transition:
     background-color 140ms var(--ease-out),

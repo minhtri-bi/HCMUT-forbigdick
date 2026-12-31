@@ -6424,12 +6424,12 @@
         }
         if (cl.tight_warnings?.length) {
           footParts.push(
-            `<span class="plan-tight-note" title="Có ${cl.tight_warnings.length} lớp sát chỗ">· Sát chỗ</span>`
+            `<span class="plan-tight-note" title="Có ${cl.tight_warnings.length} lớp sát chỗ">Sát chỗ</span>`
           );
         }
         if (Number(cl.variant_count || 1) > 1) {
           footParts.push(
-            `<span class="plan-variants-chip num" title="Phương án này có ${Number(cl.variant_count)} cách xếp nhóm lớp khác nhau">· ${Number(cl.variant_count)} cách xếp</span>`
+            `<span class="plan-variants-chip num" title="Phương án này có ${Number(cl.variant_count)} cách xếp nhóm lớp khác nhau">${Number(cl.variant_count)} cách xếp</span>`
           );
         }
         if (cl.friend_match && Number(cl.friend_match.total_targets || 0) > 0) {
@@ -27928,7 +27928,9 @@
         ? triggerEl
         : document.activeElement;
     if (typeof openModal === "function") {
+      radarState.skipNextFocusSuggest = true;
       openModal(modal, resolvedTrigger, $("inpRadarCode"));
+      radarState.skipNextFocusSuggest = false;
     } else {
       modal.hidden = false;
     }
@@ -28495,6 +28497,10 @@
 
   $("btnRadarAddRule")?.addEventListener("click", handleQuickAddSubmit);
   $("inpRadarCode")?.addEventListener("focus", () => {
+    if (radarState.skipNextFocusSuggest) {
+      radarState.skipNextFocusSuggest = false;
+      return;
+    }
     const val = String($("inpRadarCode")?.value || "").trim();
     scheduleRadarSearch(val, { immediate: true });
   });
@@ -28523,7 +28529,12 @@
       renderRadarSuggest($("inpRadarCode")?.value || "", radarState.searchItems);
       return;
     }
-    if (e.key === "Escape" && radarState.suggestOpen) {
+    if (
+      e.key === "Escape" &&
+      radarState.suggestOpen &&
+      $("radarCourseSuggest") &&
+      !$("radarCourseSuggest").hidden
+    ) {
       e.preventDefault();
       e.stopPropagation();
       closeRadarSuggest();
