@@ -12,12 +12,11 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 from ..catalog.store import load_shared_courses
 from ..domain.calendar_math import format_semester_label, parse_semester_number
@@ -31,6 +30,7 @@ from ..domain.models import (
 )
 from ..rules.config import load_local_khmt_enrichment
 from ..rules.term_policy import term_policy
+from .ctdt_tkb_fetch import CtdtTkbFetchDeps, fetch_ctdt_and_tkb_via_http
 from .dkmh_scraper import DkmhBatchResult, DkmhBatchScraper, ProgressPhase, resolve_dkmh_hocky_ids
 from .dot_selection import (
     _extract_real_hocky_ids,
@@ -49,54 +49,37 @@ from .enrichment import (
 )
 from .http_client import (
     _DKMH_OVERLOAD_HTTP_TIMEOUT_SECONDS,
-    _TRANSIENT_HTTP_CODES,
     ScanProgress,
     _AimdConcurrencyController,
     _cas_login_via_http,
     _dkmh_cache_ttl_seconds,
-    _extract_hid_token,
     _format_dkmh_http_error,
     _is_degraded_mybk_health,
     _is_sso_login_response,
     _make_dkmh_http_caller,
-    _post_mybk_api_json,
     _ReadOnlyHttpClient,
     _resolve_dkmh_scan_profile,
     _upgrade_safe_mybk_app_http_url,
 )
 from .offering_evidence import demand_notice
 from .parsers import (
-    _extract_student_name_from_info,
-    _extract_student_profile_from_info,
-    _extract_tables_from_html,
-    _is_ctdt_sentinel_row,
-    _merge_best_grade,
+    _extract_student_name_from_info,  # noqa: F401
+    _extract_student_profile_from_info,  # noqa: F401
+    _extract_tables_from_html,  # noqa: F401
+    _is_ctdt_sentinel_row,  # noqa: F401
+    _merge_best_grade,  # noqa: F401
     _parse_registration_evidence,
-    _ranked_semesters_from_api,
+    _ranked_semesters_from_api,  # noqa: F401
     parse_dkmh_term_courses_html,
-    parse_mybk_ctdt_api_json,
-    parse_mybk_ctdt_tables,
-    parse_mybk_schedule_api_json,
-    parse_mybk_tkb_tables,
 )
+from .quick_refresh import QuickRefreshDeps, quick_refresh_dkmh_via_http
 from .security import (
     _COURSE_CODE_RE,
     _SESSION_EXPIRED_MSG,
     MYBK_HOST,
     SSO_HOST,
-    URL_API_CTDT_COURSES,
-    URL_API_CTDT_GRADES,
-    URL_API_CTDT_GRADES_TERMS,
-    URL_API_CTDT_INFO,
-    URL_API_SCHEDULE,
-    URL_API_SEMESTERS,
-    URL_API_STUDENT_INFO,
-    URL_APP_CAS_DIRECT,
     URL_APP_CAS_LOGIN,
-    URL_APP_HOME,
-    URL_CTDT,
     URL_DKMH,
-    URL_TKB,
     has_valid_mybk_cookies,
     is_request_allowed_readonly,
     sanitize_playwright_storage_state,
@@ -130,554 +113,20 @@ def _fetch_ctdt_and_tkb_via_http(
     prog: ScanProgress | None = None,
     degraded: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
-    """Fetch MyBK CTĐT and TKB via pure HTTP (Layer A: JSON API; Layer B: HTML fallback)."""
-    ctdt_data: dict[str, Any] = {
-        "program_name": "",
-        "program_code": "",
-        "faculty_name": "",
-        "cohort_year": None,
-        "student_class": "",
-        "earned_credits": None,
-        "total_credits_required": 0,
-        "gpa_4": None,
-        "gpa_10": None,
-        "courses": {},
-        "grades": {},
-    }
-    tkb_data: dict[str, Any] = {
-        "active_term": "",
-        "student_class": "",
-        "active": [],
-        "active_courses": {},
-        "detected_prefix": "",
-        "tkb_rows": [],
-    }
-    if not need_ctdt and not need_tkb:
-        username = ""
-        password = ""
-        return ctdt_data, tkb_data, ""
-
-    emit("ctdt" if need_ctdt else "tkb", 30, "Đang đồng bộ phiên SSO sang cổng sinh viên MyBK...")
-    hid_token = ""
-    app_landing_path = "none"
-    fetched_app_home = False
-    cached_ctdt_html: str | None = None
-    cached_tkb_html: str | None = None
-    info_status = "skip"
-    terms_count = 0
-    ctdt_rows_ready = False
-
-    try:
-        try:
-            if initial_app_response is not None:
-                st_app, url_app, html_app = initial_app_response
-            else:
-                st_app, url_app, html_app = http.get(URL_APP_CAS_LOGIN)
-            if _is_sso_login_response(url_app, html_app, st_app):
-                if mode == "session":
-                    raise ValueError(_SESSION_EXPIRED_MSG)
-                if mode == "credentials" and username.strip() and password:
-                    st_app, url_app, html_app = _cas_login_via_http(
-                        http,
-                        username=username,
-                        password=password,
-                        service_url=URL_APP_CAS_LOGIN,
-                    )
-
-            if not _is_sso_login_response(url_app, html_app, st_app):
-                cur_path = urlsplit(url_app).path.split(";", 1)[0] or "/"
-                app_landing_path = cur_path
-                hid_token = _extract_hid_token(html_app)
-                # Real HCMUT MyBK can land on /app/login, /app/401, or /my/... without hid_Token
-                # before SESSION cookie primes — bounce once to URL_APP_CAS_LOGIN then URL_APP_HOME.
-                if not hid_token and (
-                    cur_path in {"/app/login", "/app/401"} or cur_path.startswith("/my/")
-                ):
-                    try:
-                        st_b, url_b, html_b = http.get(URL_APP_CAS_LOGIN)
-                        if _is_sso_login_response(url_b, html_b, st_b):
-                            if mode == "session":
-                                raise ValueError(_SESSION_EXPIRED_MSG)
-                            if mode == "credentials" and username.strip() and password:
-                                st_d, url_d, html_d = _cas_login_via_http(
-                                    http,
-                                    username=username,
-                                    password=password,
-                                    service_url=URL_APP_CAS_DIRECT,
-                                )
-                                username = ""
-                                password = ""
-                                if not _is_sso_login_response(url_d, html_d, st_d):
-                                    url_app, html_app = url_d, html_d
-                                    cur_path = urlsplit(url_app).path.split(";", 1)[0] or "/"
-                                    app_landing_path = cur_path
-                                    hid_token = _extract_hid_token(html_app)
-                        else:
-                            url_app, html_app = url_b, html_b
-                            cur_path = urlsplit(url_app).path.split(";", 1)[0] or "/"
-                            app_landing_path = cur_path
-                            hid_token = _extract_hid_token(html_app)
-                            if (
-                                not hid_token
-                                and cur_path in {"/app/login", "/app/401"}
-                                and mode == "credentials"
-                                and username.strip()
-                                and password
-                            ):
-                                st_d, url_d, html_d = _cas_login_via_http(
-                                    http,
-                                    username=username,
-                                    password=password,
-                                    service_url=URL_APP_CAS_DIRECT,
-                                )
-                                username = ""
-                                password = ""
-                                if not _is_sso_login_response(url_d, html_d, st_d):
-                                    url_app, html_app = url_d, html_d
-                                    cur_path = urlsplit(url_app).path.split(";", 1)[0] or "/"
-                                    app_landing_path = cur_path
-                                    hid_token = _extract_hid_token(html_app)
-                            if not hid_token and (
-                                cur_path in {"/app/login", "/app/401"}
-                                or cur_path.startswith("/my/")
-                            ):
-                                st_h, url_h, html_h = http.get(URL_APP_HOME)
-                                fetched_app_home = True
-                                if not _is_sso_login_response(url_h, html_h, st_h):
-                                    url_app, html_app = url_h, html_h
-                                    app_landing_path = (
-                                        urlsplit(url_app).path.split(";", 1)[0] or "/"
-                                    )
-                                    hid_token = _extract_hid_token(html_app)
-                    except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
-                        if "SESSION_EXPIRED" in str(exc):
-                            raise
-
-                # Scrub transient credentials immediately before subsequent page/API calls.
-                username = ""
-                password = ""
-
-                if not hid_token and not fetched_app_home:
-                    try:
-                        st_h, url_h, html_h = http.get(URL_APP_HOME)
-                        fetched_app_home = True
-                        if not _is_sso_login_response(url_h, html_h, st_h):
-                            app_landing_path = (
-                                urlsplit(url_h).path.split(";", 1)[0] or app_landing_path
-                            )
-                            hid_token = _extract_hid_token(html_h)
-                    except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
-                        if "SESSION_EXPIRED" in str(exc):
-                            raise
-
-                if not hid_token and need_ctdt:
-                    try:
-                        st_c0, url_c0, html_c0 = http.get(URL_CTDT)
-                        if not _is_sso_login_response(url_c0, html_c0, st_c0):
-                            cached_ctdt_html = html_c0
-                            hid_token = _extract_hid_token(html_c0)
-                    except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
-                        if "SESSION_EXPIRED" in str(exc):
-                            raise
-
-                if not hid_token and need_tkb:
-                    try:
-                        st_t0, url_t0, html_t0 = http.get(URL_TKB)
-                        if not _is_sso_login_response(url_t0, html_t0, st_t0):
-                            cached_tkb_html = html_t0
-                            hid_token = _extract_hid_token(html_t0)
-                    except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
-                        if "SESSION_EXPIRED" in str(exc):
-                            raise
-        except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
-            if "SESSION_EXPIRED" in str(exc):
-                raise
-            logger.warning("Skipping /app/ CAS handshake after HTTP read error: %s", exc)
-    finally:
-        username = ""
-        password = ""
-
-    # Layer A: Isolated structured JSON API calls with Bearer hid_Token
-    student_info: Any = None
-    student_id = ""
-    student_code = ""
-    student_class = ""
-    fallback_prog_name = ""
-    ctdt_info_status = "skip"
-    ctdt_rows_status = "skip"
-    grades_status = "skip"
-    terms_status = "skip"
-    if hid_token:
-        for _info_attempt in range(2):
-            try:
-                raw_student_info = http.request_json(
-                    "GET", URL_API_STUDENT_INFO, bearer_token=hid_token
-                )
-                if (
-                    isinstance(raw_student_info, list)
-                    and raw_student_info
-                    and isinstance(raw_student_info[0], dict)
-                ):
-                    student_info = raw_student_info[0]
-                else:
-                    student_info = raw_student_info
-                if isinstance(student_info, dict):
-                    info_status = "ok"
-                    student_id, student_code, student_class, fallback_prog_name = (
-                        _extract_student_profile_from_info(student_info)
-                    )
-                    student_name = _extract_student_name_from_info(student_info)
-                    if student_name and prog is not None:
-                        prog.student_name = student_name
-                    emit(
-                        "profile", 30, "Đã nhận diện tài khoản MyBK — đang tải CTĐT & bảng điểm..."
-                    )
-                    if student_class:
-                        ctdt_data["student_class"] = student_class
-                        tkb_data["student_class"] = student_class
-                    if fallback_prog_name:
-                        ctdt_data["program_name"] = fallback_prog_name
-                else:
-                    info_status = f"code={http.last_api_code}" if http.last_api_code else "err"
-                break
-            except HTTPError as exc:
-                if "SESSION_EXPIRED" in str(exc):
-                    raise
-                if _info_attempt == 0 and exc.code in _TRANSIENT_HTTP_CODES:
-                    if not http.is_custom_opener:
-                        time.sleep(0.45)
-                    continue
-                info_status = f"http={exc.code}"
-                logger.warning("MyBK student-info API HTTP %s; continuing isolated calls", exc.code)
-                break
-            except (
-                URLError,
-                TimeoutError,
-                OSError,
-                ValueError,
-                json.JSONDecodeError,
-            ) as exc:
-                if "SESSION_EXPIRED" in str(exc):
-                    raise
-                if _info_attempt == 0 and isinstance(exc, (URLError, TimeoutError, OSError)):
-                    if not http.is_custom_opener:
-                        time.sleep(0.45)
-                    continue
-                info_status = "err"
-                logger.warning(
-                    "MyBK student-info API read error; continuing isolated calls: %s", exc
-                )
-                break
-
-        if need_ctdt or need_tkb:
-            if need_ctdt and need_tkb:
-                emit("ctdt", 36, "Đang tải song song CTĐT, bảng điểm & TKB (HTTP API)...")
-            elif need_ctdt:
-                emit("ctdt", 36, "Đang quét Chương trình đào tạo & điểm tích lũy (HTTP API)...")
-            else:
-                emit("tkb", 48, "Đang quét Thời khóa biểu học kỳ hiện tại (HTTP API)...")
-
-            def _isolated_post(url: str, label: str) -> tuple[Any, str]:
-                data_val: Any = None
-                for _api_attempt in range(2):
-                    try:
-                        data_val = _post_mybk_api_json(
-                            http,
-                            url,
-                            bearer_token=hid_token,
-                            student_code=student_code,
-                        )
-                        break
-                    except HTTPError as exc:
-                        if "SESSION_EXPIRED" in str(exc):
-                            raise
-                        if _api_attempt == 0 and exc.code in _TRANSIENT_HTTP_CODES:
-                            if not http.is_custom_opener:
-                                time.sleep(0.45)
-                            continue
-                        logger.warning("MyBK %s API HTTP %s", label, exc.code)
-                        return None, f"http={exc.code}"
-                    except (
-                        URLError,
-                        TimeoutError,
-                        OSError,
-                        ValueError,
-                        json.JSONDecodeError,
-                    ) as exc:
-                        if "SESSION_EXPIRED" in str(exc):
-                            raise
-                        if _api_attempt == 0 and isinstance(exc, (URLError, TimeoutError, OSError)):
-                            if not http.is_custom_opener:
-                                time.sleep(0.45)
-                            continue
-                        logger.warning("MyBK %s API read error: %s", label, exc)
-                        return None, "err"
-                if (
-                    data_val is None
-                    and http.last_api_code
-                    and http.last_api_code not in {"200", "204"}
-                ):
-                    return None, f"code={http.last_api_code}"
-                if data_val is None:
-                    return None, "empty"
-                return data_val, "ok"
-
-            def _fetch_tkb_api_chain() -> dict[str, Any] | None:
-                try:
-                    semesters_raw = http.request_json(
-                        "GET", URL_API_SEMESTERS, bearer_token=hid_token
-                    )
-                    cand_sems = _ranked_semesters_from_api(semesters_raw)[:3] or [""]
-                    latest_parsed: dict[str, Any] | None = None
-                    for cand_sem in cand_sems:
-                        query_parts: list[str] = []
-                        if student_id:
-                            query_parts.append(f"studentId={quote(student_id, safe='')}")
-                        if cand_sem:
-                            query_parts.append(f"semesterYear={quote(cand_sem, safe='')}")
-                        sched_url = (
-                            f"{URL_API_SCHEDULE}?{'&'.join(query_parts)}"
-                            if query_parts
-                            else URL_API_SCHEDULE
-                        )
-                        sched_rows = http.request_json("GET", sched_url, bearer_token=hid_token)
-                        parsed_tkb = parse_mybk_schedule_api_json(
-                            sched_rows, active_term=cand_sem, student_class=student_class
-                        )
-                        latest_parsed = parsed_tkb
-                        if parsed_tkb["tkb_rows"] or parsed_tkb["active"]:
-                            break
-                    return latest_parsed
-                except (
-                    HTTPError,
-                    URLError,
-                    TimeoutError,
-                    OSError,
-                    ValueError,
-                    json.JSONDecodeError,
-                ) as exc:
-                    if "SESSION_EXPIRED" in str(exc):
-                        raise
-                    logger.warning("MyBK TKB JSON API fallback to HTML after error: %s", exc)
-                    return None
-
-            ctdt_info: Any = None
-            ctdt_rows: Any = None
-            grade_rows: Any = None
-            grade_terms: Any = None
-            parsed_tkb_result: dict[str, Any] | None = None
-
-            dag_tasks: dict[str, Callable[[], Any]] = {}
-            if need_ctdt:
-                dag_tasks["ctdt_info"] = lambda: _isolated_post(URL_API_CTDT_INFO, "CTĐT info")
-                dag_tasks["ctdt_rows"] = lambda: _isolated_post(
-                    URL_API_CTDT_COURSES, "CTĐT courses"
-                )
-                dag_tasks["grade_rows"] = lambda: _isolated_post(URL_API_CTDT_GRADES, "CTĐT grades")
-                dag_tasks["grade_terms"] = lambda: _isolated_post(
-                    URL_API_CTDT_GRADES_TERMS, "CTĐT term summary"
-                )
-            if need_tkb:
-                dag_tasks["tkb"] = _fetch_tkb_api_chain
-
-            dag_results: dict[str, Any] = {}
-            api_max_workers = min(2 if degraded else 5, len(dag_tasks))
-            if len(dag_tasks) > 1 and not http.is_custom_opener:
-                with ThreadPoolExecutor(max_workers=api_max_workers) as api_pool:
-                    fut_by_name = {name: api_pool.submit(fn) for name, fn in dag_tasks.items()}
-                    session_exc: ValueError | None = None
-                    for name, fut in fut_by_name.items():
-                        try:
-                            dag_results[name] = fut.result()
-                        except ValueError as exc:
-                            if "SESSION_EXPIRED" in str(exc):
-                                session_exc = exc
-                            else:
-                                raise
-                    if session_exc is not None:
-                        raise session_exc
-            else:
-                for name, fn in dag_tasks.items():
-                    dag_results[name] = fn()
-
-            if need_ctdt:
-                ctdt_info, ctdt_info_status = dag_results["ctdt_info"]
-                ctdt_rows, ctdt_rows_status = dag_results["ctdt_rows"]
-                grade_rows, grades_status = dag_results["grade_rows"]
-                grade_terms, terms_status = dag_results["grade_terms"]
-
-                if isinstance(grade_terms, list):
-                    terms_count = len(grade_terms)
-                elif isinstance(grade_terms, dict):
-                    terms_count = 1
-
-                if isinstance(ctdt_rows, list) and ctdt_rows:
-                    real_course_rows = [
-                        r for r in ctdt_rows if isinstance(r, dict) and not _is_ctdt_sentinel_row(r)
-                    ]
-                    ctdt_rows_ready = bool(real_course_rows)
-                    if not real_course_rows and ctdt_rows_status == "ok":
-                        ctdt_rows_status = "pending"
-
-                ctdt_data = parse_mybk_ctdt_api_json(
-                    student_info, ctdt_info, ctdt_rows, grade_rows, grade_terms
-                )
-                if student_class and not ctdt_data["student_class"]:
-                    ctdt_data["student_class"] = student_class
-                if fallback_prog_name and not ctdt_data["program_name"]:
-                    ctdt_data["program_name"] = fallback_prog_name
-
-            if need_tkb:
-                parsed_tkb_result = dag_results.get("tkb")
-                if parsed_tkb_result is not None:
-                    tkb_data = parsed_tkb_result
-                if student_class and not tkb_data["student_class"]:
-                    tkb_data["student_class"] = student_class
-
-    grades_api_failed = bool(
-        need_ctdt
-        and hid_token
-        and grades_status not in {"ok", "skip", "empty"}
-        and not ctdt_data["grades"]
+    """Compatibility wrapper forwarding current scanner globals for monkeypatch safety."""
+    return fetch_ctdt_and_tkb_via_http(
+        http,
+        mode=mode,
+        need_ctdt=need_ctdt,
+        need_tkb=need_tkb,
+        emit=emit,
+        username=username,
+        password=password,
+        initial_app_response=initial_app_response,
+        prog=prog,
+        degraded=degraded,
+        deps=CtdtTkbFetchDeps(cas_login=_cas_login_via_http),
     )
-    # Layer B: Server-rendered HTML fallback (merges WITHOUT wiping Layer A data!)
-    if need_ctdt and (not ctdt_data["courses"] or not ctdt_rows_ready or grades_api_failed):
-        emit("ctdt", 40, "Đang đọc Chương trình đào tạo từ HTML MyBK...")
-        try:
-            html_c: str | None = cached_ctdt_html
-            if html_c is None:
-                st_c, url_c, raw_html_c = http.get(URL_CTDT)
-                if _is_sso_login_response(url_c, raw_html_c, st_c):
-                    if mode == "session":
-                        raise ValueError(_SESSION_EXPIRED_MSG)
-                else:
-                    html_c = raw_html_c
-            if html_c is not None:
-                c_text, c_tables = _extract_tables_from_html(html_c)
-                parsed_html_ctdt = parse_mybk_ctdt_tables(c_text, c_tables)
-                if parsed_html_ctdt["courses"] or parsed_html_ctdt["grades"]:
-                    merged_courses: dict[str, WorkspaceCourse] = dict(ctdt_data["courses"])
-                    for code_h, course_h in parsed_html_ctdt["courses"].items():
-                        prev_c = merged_courses.get(code_h)
-                        if prev_c is None:
-                            merged_courses[code_h] = course_h
-                        else:
-                            merged_courses[code_h] = prev_c.model_copy(
-                                update={
-                                    "name": prev_c.name
-                                    if len(prev_c.name) >= len(course_h.name)
-                                    else course_h.name,
-                                    "credits": prev_c.credits
-                                    if prev_c.credits > 0
-                                    else course_h.credits,
-                                    "catalog": prev_c.catalog or course_h.catalog,
-                                }
-                            )
-                    merged_grades: dict[str, Grade] = dict(ctdt_data["grades"])
-                    for code_g, grade_g in parsed_html_ctdt["grades"].items():
-                        prev_mg = merged_grades.get(code_g)
-                        if prev_mg is None:
-                            merged_grades[code_g] = grade_g
-                        else:
-                            merged_grades[code_g] = _merge_best_grade(
-                                prev_mg,
-                                code_g,
-                                grade_g.letter,
-                                grade_g.score,
-                                attempts=max(prev_mg.attempts, grade_g.attempts),
-                            )
-                    ctdt_data = {
-                        "billing_program": ctdt_data.get("billing_program")
-                        or parsed_html_ctdt.get("billing_program", ""),
-                        "program_name": ctdt_data["program_name"]
-                        or parsed_html_ctdt["program_name"],
-                        "program_code": ctdt_data.get("program_code")
-                        or parsed_html_ctdt.get("program_code")
-                        or "",
-                        "faculty_name": ctdt_data.get("faculty_name")
-                        or parsed_html_ctdt.get("faculty_name")
-                        or "",
-                        "cohort_year": (
-                            ctdt_data.get("cohort_year")
-                            if ctdt_data.get("cohort_year") is not None
-                            else parsed_html_ctdt.get("cohort_year")
-                        ),
-                        "student_class": ctdt_data["student_class"]
-                        or parsed_html_ctdt["student_class"]
-                        or student_class,
-                        "earned_credits": (
-                            ctdt_data["earned_credits"]
-                            if ctdt_data["earned_credits"] is not None
-                            else parsed_html_ctdt["earned_credits"]
-                        ),
-                        "total_credits_required": (
-                            int(ctdt_data.get("total_credits_required") or 0)
-                            or int(parsed_html_ctdt.get("total_credits_required") or 0)
-                        ),
-                        "gpa_4": (
-                            ctdt_data["gpa_4"]
-                            if ctdt_data["gpa_4"] is not None
-                            else parsed_html_ctdt["gpa_4"]
-                        ),
-                        "gpa_10": (
-                            ctdt_data["gpa_10"]
-                            if ctdt_data["gpa_10"] is not None
-                            else parsed_html_ctdt["gpa_10"]
-                        ),
-                        "courses": merged_courses,
-                        "grades": merged_grades,
-                    }
-        except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
-            if "SESSION_EXPIRED" in str(exc):
-                raise
-            logger.warning("Skipping CTĐT HTML fallback after HTTP read error: %s", exc)
-    if need_ctdt and (
-        grades_api_failed and not ctdt_data["grades"] and ctdt_data["earned_credits"] is None
-    ):
-        ctdt_data["grades_unavailable"] = True
-
-    if need_tkb and not tkb_data["tkb_rows"] and not tkb_data["active"]:
-        emit("tkb", 52, "Đang đọc Thời khóa biểu từ HTML MyBK...")
-        try:
-            html_t: str | None = cached_tkb_html
-            if html_t is None:
-                st_t, url_t, raw_html_t = http.get(URL_TKB)
-                if _is_sso_login_response(url_t, raw_html_t, st_t):
-                    if mode == "session":
-                        raise ValueError(_SESSION_EXPIRED_MSG)
-                else:
-                    html_t = raw_html_t
-            if html_t is not None:
-                t_text, t_tables = _extract_tables_from_html(html_t)
-                parsed_html_tkb = parse_mybk_tkb_tables(t_text, t_tables)
-                if parsed_html_tkb["tkb_rows"] or parsed_html_tkb["active"]:
-                    tkb_data = {
-                        "active_term": tkb_data["active_term"] or parsed_html_tkb["active_term"],
-                        "student_class": tkb_data["student_class"]
-                        or parsed_html_tkb["student_class"]
-                        or student_class,
-                        "active": parsed_html_tkb["active"],
-                        "active_courses": parsed_html_tkb["active_courses"],
-                        "detected_prefix": tkb_data["detected_prefix"]
-                        or parsed_html_tkb["detected_prefix"],
-                        "tkb_rows": parsed_html_tkb["tkb_rows"],
-                    }
-        except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
-            if "SESSION_EXPIRED" in str(exc):
-                raise
-            logger.warning("Skipping TKB HTML fallback after HTTP read error: %s", exc)
-
-    # Only the session runner may reuse this identity for the student's exam feed.
-    if student_code:
-        tkb_data["_exam_student_code"] = student_code
-    diag_note = (
-        f"MyBK /app/: path={app_landing_path}, token={'ok' if hid_token else 'none'}, "
-        f"info={info_status}, mssv={'ok' if student_code else 'none'}, "
-        f"ctdt_info={ctdt_info_status}, ctdt={len(ctdt_data['courses'])}({ctdt_rows_status}), "
-        f"grades={len(ctdt_data['grades'])}({grades_status}), "
-        f"terms={terms_count}({terms_status}), tkb={len(tkb_data['tkb_rows'])}"
-    )
-    return ctdt_data, tkb_data, diag_note
 
 
 _LOW_MEM_CHROMIUM_ARGS: tuple[str, ...] = (
@@ -1022,358 +471,26 @@ def _quick_refresh_dkmh_via_http(
     mybk_health: str = "",
     on_public_seats: Callable[[str, str, str, tuple[WorkspaceSection, ...]], None] | None = None,
 ) -> WorkspaceData:
-    """Fast 0-Playwright read-only DKMH quick seat refresh using guarded stdlib HTTP + CAS TGC."""
-    if client is None and not has_valid_mybk_cookies(storage_state):
-        raise ValueError(_SESSION_EXPIRED_MSG)
-
-    quick_codes = tuple(
-        dict.fromkeys(c.strip().upper() for c in quick_codes if isinstance(c, str) and c.strip())
-    )
-    eff_prog = prog if prog is not None else ScanProgress()
-    emit_lock = threading.Lock()
-
-    def _emit_local(stage: str, pct: int, msg: str) -> None:
-        with emit_lock:
-            if emit is not None:
-                emit(stage, pct, msg)
-            else:
-                eff_prog.stage = stage
-                eff_prog.percent = pct
-                eff_prog.message = msg
-
-    init_degraded = _is_degraded_mybk_health(mybk_health)
-    _emit_local(
-        "dkmh",
-        15,
-        (
-            f"MyBK đang chậm/quá tải — đang kiểm tra tuần tự sĩ số {len(quick_codes)} môn..."
-            if init_degraded
-            else f"Đang kiểm tra nhanh sĩ số {len(quick_codes)} môn qua HTTP chỉ đọc..."
+    """Compatibility wrapper forwarding current scanner globals for monkeypatch safety."""
+    return quick_refresh_dkmh_via_http(
+        quick_codes=quick_codes,
+        existing_workspace=existing_workspace,
+        storage_state=storage_state,
+        target_dot_hint=target_dot_hint,
+        session_out=session_out,
+        prog=prog,
+        emit=emit,
+        client=client,
+        audit_mode=audit_mode,
+        initial_form_html=initial_form_html,
+        mybk_health=mybk_health,
+        on_public_seats=on_public_seats,
+        deps=QuickRefreshDeps(
+            http_client_factory=_ReadOnlyHttpClient,
+            load_shared_courses=load_shared_courses,
+            summer_evidence=_summer_evidence,
         ),
     )
-    owns_client = client is None
-    http = client or _ReadOnlyHttpClient(
-        storage_state,
-        prog=eff_prog,
-        timeout=_DKMH_OVERLOAD_HTTP_TIMEOUT_SECONDS if init_degraded else 15.0,
-    )
-    profile = _resolve_dkmh_scan_profile(http, mybk_health=mybk_health)
-    workers = profile.workers
-    aimd = _AimdConcurrencyController(initial_limit=workers, min_limit=1, max_limit=workers)
-    reauth_ctx: dict[str, str] = {"hk_id": "", "dot_id": ""}
-    _ensure_dkmh_form, _post_with_retry = _make_dkmh_http_caller(
-        http,
-        reauth_ctx,
-        aimd=aimd,
-        max_transient_retries=profile.max_transient_retries,
-        backoff_base=profile.backoff_base,
-        backoff_cap=profile.backoff_cap,
-        reprime_wait_timeout=profile.reprime_wait_timeout,
-    )
-
-    try:
-        form_page_html = initial_form_html if initial_form_html is not None else _ensure_dkmh_form()
-        explicit_dot_hint = (target_dot_hint or "").strip()
-        fallback_dot_hint = (existing_workspace.dot_dk_name or "").strip()
-        hocky_ids, semester_map = resolve_dkmh_hocky_ids(
-            http, form_page_html, context_label="Quick Refresh"
-        )
-        hk_to_term = {hk_id: term for term, hk_id in semester_map.items()}
-        hint_term = _normalize_optional_term(
-            explicit_dot_hint or fallback_dot_hint
-        ) or _normalize_optional_term(existing_workspace.term)
-        probe_hk_ids = order_hocky_ids_for_probe(
-            hocky_ids,
-            semester_map,
-            explicit_dot_hint=explicit_dot_hint,
-            term_hint=hint_term,
-        )
-
-        def _fetch_q_dots(hk_id: str) -> list[dict[str, Any]]:
-            # Always fetch per user session: dot list carries student-specific dotDKHocVienId & is_open.
-            try:
-                dot_html = _post_with_retry("getDanhSachDotDK.action", {"hocKyId": hk_id})
-            except HTTPError as exc:
-                raise RuntimeError(_format_dkmh_http_error("getDanhSachDotDK.action", exc)) from exc
-            return parse_dkmh_dot_list_html(hk_id, dot_html, term_hint=hk_to_term.get(hk_id, ""))
-
-        all_dots, probed_hk_ids = probe_dkmh_dots(
-            probe_hk_ids, _fetch_q_dots, explicit_dot_hint=explicit_dot_hint
-        )
-        chosen_dot = select_latest_dkmh_dot(
-            all_dots, explicit_dot_hint, prefer_open=not bool(explicit_dot_hint)
-        )
-
-        if chosen_dot is None:
-            if explicit_dot_hint and all_dots:
-                avail_str = ", ".join(
-                    dict.fromkeys(
-                        d["dot_code"]
-                        for d in sorted(all_dots, key=lambda x: x["sort_key"], reverse=True)
-                    )
-                )
-                raise ValueError(
-                    f"Không tìm thấy đợt '{explicit_dot_hint}'. Các đợt hiện có trên MyBK: {avail_str}."
-                )
-            diag_parts = [f"Đã kiểm tra {len(probed_hk_ids)} học kỳ trên MyBK DKMH"]
-            if eff_prog.blocked_urls:
-                diag_parts.append(f"URL bị chặn: {', '.join(eff_prog.blocked_urls[:4])}")
-            diag_suffix = f" ({'; '.join(diag_parts)})"
-            raise ValueError(
-                f"Không tìm thấy đợt đăng ký môn học đang mở trên MyBK DKMH (đã giữ nguyên 0 lệnh ghi){diag_suffix}."
-            )
-
-        discovered_dots = tuple(
-            dict.fromkeys(
-                d["dot_code"] for d in sorted(all_dots, key=lambda x: x["sort_key"], reverse=True)
-            )
-        )
-        available_dots = tuple(
-            dict.fromkeys((*discovered_dots, *existing_workspace.available_dots))
-        )
-        selected_hk_id = str(chosen_dot["hoc_ky_id"])
-        selected_dot_id = str(chosen_dot["dot_id"])
-        selected_hv_id = str(chosen_dot["hv_id"])
-        dot_dk_name = str(chosen_dot["dot_code"])
-        term_code = str(chosen_dot["term_code"])
-        summer = term_policy(term_code).is_summer
-        demand_round = summer and demand_notice(str(chosen_dot.get("label") or ""))
-        registered_demand: dict[str, tuple[str, ...]] = {}
-
-        _emit_local("dkmh", 35, f"Đang đọc dữ liệu đợt {dot_dk_name} (chỉ đọc)...")
-        try:
-            _post_with_retry("ketQuaDangKyView.action", {"hocKyId": selected_hk_id})
-        except HTTPError as exc:
-            raise RuntimeError(_format_dkmh_http_error("ketQuaDangKyView.action", exc)) from exc
-        reauth_ctx["hk_id"] = selected_hk_id
-
-        try:
-            lich_dk_html = _post_with_retry(
-                "getLichDangKy.action",
-                {"dotDKId": selected_dot_id, "dotDKHocVienId": selected_hv_id},
-            )
-        except (HTTPError, URLError, TimeoutError, OSError) as exc:
-            logger.warning("MyBK getLichDangKy.action degraded to dot label fallback: %s", exc)
-            lich_dk_html = ""
-        dot_start, dot_end = parse_dkmh_schedule_window(lich_dk_html)
-        if not dot_start and not dot_end:
-            dot_start, dot_end = parse_dkmh_schedule_window(str(chosen_dot.get("label", "")))
-        dot_is_open = bool(chosen_dot.get("is_open", False))
-        dot_status_note = str(chosen_dot.get("reason") or "").strip()
-
-        try:
-            _post_with_retry("getDanhSachMonHocDangKy.action", {"dotDKId": selected_dot_id})
-        except HTTPError as exc:
-            raise RuntimeError(
-                _format_dkmh_http_error("getDanhSachMonHocDangKy.action", exc)
-            ) from exc
-        reauth_ctx["dot_id"] = selected_dot_id
-
-        ketqua_ok = False
-        try:
-            ketqua_html = _post_with_retry("getKetQuaDangKy.action", {})
-            registered_d1, registered_demand = _parse_registration_evidence(
-                ketqua_html, summer=summer, demand_round=demand_round
-            )
-            ketqua_ok = True
-        except HTTPError as exc:
-            if not dot_is_open:
-                logger.warning(
-                    "MyBK getKetQuaDangKy.action HTTP %s on closed dot %s; degrading gracefully",
-                    exc.code,
-                    dot_dk_name,
-                )
-                registered_d1 = {}
-            else:
-                raise RuntimeError(_format_dkmh_http_error("getKetQuaDangKy.action", exc)) from exc
-
-        quick_set = {c.upper() for c in quick_codes}
-        q_cache_ttl = _dkmh_cache_ttl_seconds(quick=True)
-        scraper = DkmhBatchScraper(
-            selected_hk_id=selected_hk_id,
-            selected_dot_id=selected_dot_id,
-            public_seats_term=term_code or existing_workspace.term,
-            workers=workers,
-            section_timeout=profile.section_timeout,
-            cache_ttl=q_cache_ttl,
-            stale_ttl=0.0,
-            ensure_dkmh_form=_ensure_dkmh_form,
-            post_with_retry=_post_with_retry,
-            on_public_seats=on_public_seats,
-            quick_codes_fallback=quick_codes,
-            only_track_target_codes=True,
-            demand_round=demand_round,
-        )
-        q_found_meta, q_pre_resolved = scraper.pre_resolve_monhoc_ids(
-            quick_codes, require_full_triple=False
-        )
-        unknown_quick = sorted(c for c in quick_set if c not in q_found_meta)
-        q_prefixes, q_prefix_expected = _build_adaptive_search_prefixes(unknown_quick)
-        q_prefixes = q_prefixes[:40]
-
-        _emit_local(
-            "dkmh_search",
-            55,
-            f"Đang quét nhanh sĩ số {len(quick_codes)} môn trong {dot_dk_name}...",
-        )
-
-        est_total_q = max(1, len(quick_codes))
-
-        def _emit_q_progress(code: str, completed: int, total: int, phase: ProgressPhase) -> None:
-            denom = est_total_q if phase == "concurrent" else max(1, total)
-            pct = 65 + int(30 * min(completed, denom) / denom)
-            shown_total = max(total, 1) if phase == "concurrent" else total
-            _emit_local(
-                "dkmh_sections",
-                pct,
-                f"Đang cập nhật sĩ số {code} ({completed}/{shown_total})...",
-            )
-
-        def _quick_rescue(
-            found: dict[str, tuple[str, str, int]],
-            searched: set[str],
-        ) -> tuple[list[str], bool]:
-            if not found or len(quick_set) > 15:
-                return [], False
-            missing = [c for c in sorted(quick_set) if c not in found and c not in searched][:10]
-            return missing, False
-
-        batch = scraper.scrape(
-            target_codes=quick_set,
-            search_prefixes=q_prefixes,
-            prefix_expected=q_prefix_expected,
-            found_ids=q_found_meta,
-            pre_resolved_codes=q_pre_resolved,
-            prog=eff_prog,
-            on_course_progress=_emit_q_progress,
-            rescue_selector=_quick_rescue,
-        )
-        sections_by_code = batch.sections_by_code
-        failed_codes = quick_set.difference(sections_by_code)
-        eff_prog.partial_failed_codes = sorted(failed_codes)
-        shared_cache_hits = batch.shared_cache_hits
-
-        refreshed_sections: list[WorkspaceSection] = []
-        refreshed_codes: set[str] = set()
-        for code in sorted(sections_by_code):
-            refreshed_sections.extend(sections_by_code[code])
-            refreshed_codes.add(code)
-
-        same_term = (
-            not term_code
-            or not existing_workspace.term
-            or (term_code.strip().upper() == existing_workspace.term.strip().upper())
-        )
-        same_dot = (
-            same_term
-            and bool(dot_dk_name)
-            and (dot_dk_name.strip().upper() == existing_workspace.dot_dk_name.strip().upper())
-        )
-        keep_offerings = (
-            same_dot if summer or term_policy(existing_workspace.term).is_summer else same_term
-        )
-        states, groups = (
-            _summer_evidence(
-                batch, registered_demand, failed_codes, existing_workspace if same_dot else None
-            )
-            if summer
-            else ({}, {})
-        )
-        merged_sections = (
-            [s for s in existing_workspace.sections if s.code.upper() not in refreshed_codes]
-            if keep_offerings
-            else []
-        )
-        merged_sections.extend(refreshed_sections)
-
-        existing_course_codes = {c.code.upper() for c in existing_workspace.courses}
-        observed_open = {c for c in refreshed_codes if sections_by_code[c]} | set(groups)
-        missing_refreshed_codes = sorted(observed_open - existing_course_codes)
-        merged_courses = list(existing_workspace.courses)
-        if missing_refreshed_codes:
-            shared_courses = load_shared_courses()
-            for code in missing_refreshed_codes:
-                meta_triple = q_found_meta.get(code)
-                name_c = meta_triple[1] if meta_triple else code
-                tc_c = meta_triple[2] if meta_triple else -1
-                merged_courses.append(
-                    _build_dkmh_workspace_course(
-                        code, name_c, tc_c, shared_courses, outside_ctdt=True
-                    )
-                )
-
-        q_notes_list = [
-            (
-                f"Quét nhanh sĩ số chỉ đọc 100% — HTTP trực tiếp (0 Chromium): "
-                f"{eff_prog.allowed_requests} yêu cầu .action, {eff_prog.blocked_requests} bị chặn."
-            ),
-            (
-                f"Đã cập nhật mới sĩ số cho {len(refreshed_codes)}/{len(quick_codes)} môn "
-                f"({len(refreshed_sections)} nhóm lớp) trong {dot_dk_name}."
-            ),
-        ]
-        if profile.degraded:
-            q_notes_list.append(
-                f"Chế độ chống nghẽn MyBK: tự chuyển sang 1 luồng tuần tự (chờ tối đa {int(profile.section_timeout)}s/truy vấn)."
-            )
-        if shared_cache_hits > 0:
-            q_notes_list.append(
-                f"Tối ưu dùng chung dữ liệu lớp mở ĐKMH: {shared_cache_hits} lượt đọc từ cache RAM (giảm tải MyBK)."
-            )
-        if failed_codes:
-            q_notes_list.append(
-                f"Bỏ qua an toàn {len(failed_codes)} môn phản hồi chậm từ MyBK: {', '.join(sorted(failed_codes)[:8])}."
-            )
-        if not same_term:
-            q_notes_list.append(
-                f"Đã chuyển sang học kỳ mới ({term_code} ≠ {existing_workspace.term}): "
-                "hãy chạy Quét đầy đủ (Full Scan) để đồng bộ lại TCTL, bảng điểm và danh sách môn đang học."
-            )
-        q_notes = tuple(q_notes_list)
-
-        if session_out is not None:
-            fresh_state = http.export_storage_state()
-            session_out.clear()
-            session_out.update(fresh_state)
-
-        _emit_local(
-            "done",
-            100,
-            f"Đã cập nhật nhanh sĩ số {len(refreshed_codes)} môn trong {dot_dk_name}.",
-        )
-        return existing_workspace.model_copy(
-            update={
-                "term": term_code,
-                "dot_dk_name": dot_dk_name,
-                "available_dots": available_dots or existing_workspace.available_dots,
-                "dot_start": dot_start or (existing_workspace.dot_start if same_dot else ""),
-                "dot_end": dot_end or (existing_workspace.dot_end if same_dot else ""),
-                "dot_is_open": dot_is_open,
-                "dot_status_note": dot_status_note,
-                "courses": tuple(merged_courses),
-                "registered_d1": (
-                    registered_d1
-                    if ketqua_ok
-                    else (existing_workspace.registered_d1 if keep_offerings else {})
-                ),
-                "sections": tuple(merged_sections),
-                "offering_states": states,
-                "demand_groups": groups,
-                "scan_audit": ScanAudit(
-                    source_mode=f"mybk_quick_{audit_mode}",
-                    read_only_verified=True,
-                    allowed_requests=eff_prog.allowed_requests,
-                    blocked_requests=eff_prog.blocked_requests,
-                    scanned_at=datetime.now(UTC).isoformat(timespec="seconds"),
-                    notes=q_notes,
-                    cached_codes=tuple(sorted(batch.cached_codes)),
-                    failed_codes=tuple(sorted(failed_codes)),
-                ),
-            }
-        )
-    finally:
-        if owns_client:
-            http.close()
 
 
 def _scan_mybk_via_http(
