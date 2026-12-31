@@ -8,6 +8,7 @@ from typing import Any
 
 from ..catalog.matcher import build_program_enrichment, match_program_for_workspace
 from ..catalog.store import get_program_by_id, load_catalog_index, load_shared_courses
+from ..domain.calendar_math import advance_term, resolve_current_term
 from ..domain.models import (
     Grade,
     InteractiveFilter,
@@ -29,6 +30,7 @@ from ..domain.schedule import (
 from ..domain.schedule import (
     safe_parse_week_mask as _safe_parse_week_mask,
 )
+from ..domain.text import canonical_term
 from ..domain.text import norm_group_key as _norm_group_key
 from ..rules.academic import (
     CANONICAL_CATEGORY_LABELS,
@@ -1695,13 +1697,18 @@ def build_workspace_from_d2_capture(
     earned_credits: int,
     gpa_4: float | None = None,
     gpa_10: float | None = None,
-    term: str = "HK262",
-    dot_dk_name: str = "HK262_D2",
-    active_term: str = "HK261",
+    term: str | None = None,
+    dot_dk_name: str | None = None,
+    active_term: str | None = None,
     program_name: str = "Khoa học Máy tính - DH_DHNB_MT_NG_7480101_2024",
     detected_prefix: str = "",
 ) -> WorkspaceData:
     """Build a sanitized WorkspaceData from a captured DKMH JSON + CTĐT enrichment."""
+    resolved_term = canonical_term(term) if term else resolve_current_term()
+    resolved_active_term = (
+        canonical_term(active_term) if active_term else advance_term(resolved_term, -1)
+    )
+    resolved_dot = dot_dk_name or f"{resolved_term}_D2"
     courses: dict[str, WorkspaceCourse] = {}
     for code, meta in catalog_enrichment.items():
         courses[code] = WorkspaceCourse(
@@ -1759,9 +1766,9 @@ def build_workspace_from_d2_capture(
                 )
 
     return WorkspaceData(
-        term=term,
-        dot_dk_name=dot_dk_name,
-        active_term=active_term,
+        term=resolved_term,
+        dot_dk_name=resolved_dot,
+        active_term=resolved_active_term,
         program_name=program_name,
         detected_prefix=detected_prefix,
         target_semester=4,
@@ -1776,6 +1783,6 @@ def build_workspace_from_d2_capture(
         scan_audit=ScanAudit(
             source_mode="cached_d2",
             read_only_verified=True,
-            notes=("Nạp từ dữ liệu HK262_D2 đã quét chỉ đọc trước đó.",),
+            notes=(f"Nạp từ dữ liệu {resolved_dot} đã quét chỉ đọc trước đó.",),
         ),
     )

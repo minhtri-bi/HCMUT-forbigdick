@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from ..domain.calendar_math import advance_term, resolve_current_term
 from ..domain.models import (
     Grade,
     Rule,
@@ -62,6 +63,8 @@ def build_demo_workspace_for_program(
 
     enrichment = build_program_enrichment(prog, catalog=catalog, overlay=overlay)
     courses_map = enrichment["courses"]
+    resolved_term = resolve_current_term()
+    previous_term = advance_term(resolved_term, -1)
 
     ws_courses: list[WorkspaceCourse] = []
     for code, info in sorted(courses_map.items()):
@@ -413,12 +416,12 @@ def build_demo_workspace_for_program(
         prog_label = f"{enrichment['program_code']} — {prog_label}"
 
     return WorkspaceData(
-        term="HK262",
-        dot_dk_name=f"HK262 · Demo CTĐT ({enrichment['major']})",
-        available_dots=("HK262 · Đợt 2 (Demo)",),
+        term=resolved_term,
+        dot_dk_name=f"{resolved_term} · Demo CTĐT ({enrichment['major']})",
+        available_dots=(f"{resolved_term} · Đợt 2 (Demo)",),
         dot_is_open=True,
         dot_status_note="Dữ liệu mô phỏng CTĐT chính thức ĐHBK TP.HCM (HCMUT)",
-        active_term="HK261",
+        active_term=previous_term,
         program_name=prog_label,
         program_id=program_id,
         faculty_name=enrichment["faculty"],

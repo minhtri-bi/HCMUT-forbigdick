@@ -82,7 +82,12 @@ def handle_pre_session_get(
             handler._send_error(HTTPStatus.NOT_FOUND, "Không tìm thấy tệp.", error_code="NOT_FOUND")
             return True
         mime = _MIME.get(target.suffix.lower(), "application/octet-stream")
-        handler._send_bytes(HTTPStatus.OK, target.read_bytes(), mime)
+        handler._send_bytes(
+            HTTPStatus.OK,
+            target.read_bytes(),
+            mime,
+            extra_headers={"Cache-Control": "no-cache"},
+        )
         return True
 
     if path in {"/docs", "/docs/"}:

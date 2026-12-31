@@ -11,19 +11,16 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta, timezone
+from typing import Any
 
-from .models import TkbCalendarRow
 from .schedule import safe_parse_week_mask
+from .text import _extract_term_code
 
 ASIA_HO_CHI_MINH = "Asia/Ho_Chi_Minh"
 _HCM_TZ = timezone(timedelta(hours=7))
 
 _SEM_LONG_RE = re.compile(
     r"H[ọo]c\s*k[ỳy]\s*([123])[\s,–-]*(?:N[ăa]m\s*h[ọo]c\s*)?(\d{4})\s*[-–]\s*(\d{4})",
-    re.IGNORECASE,
-)
-_SEM_EXPLICIT_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:HK\s*(20\d{2}[123]|(?:1[89]|[23]\d)[123])|(20\d{2}[123]))(?=$|[^A-Za-z0-9]|_)",
     re.IGNORECASE,
 )
 _SEM_SHORT_RE = re.compile(
@@ -56,22 +53,14 @@ def parse_semester_number(term_or_sem: str | int | None, *, default: int | None 
             return term_or_sem
     text = str(term_or_sem or "").strip()
     if text:
-        m_long = _SEM_LONG_RE.search(text)
-        if m_long:
-            sem_digit = int(m_long.group(1))
-            start_year = int(m_long.group(2))
-            return (start_year % 100) * 10 + sem_digit
-        m_exp = _SEM_EXPLICIT_RE.search(text)
-        raw = (m_exp.group(1) or m_exp.group(2)) if m_exp else ""
-        if not raw:
-            m_short = _SEM_SHORT_RE.search(text)
-            raw = m_short.group(1) if m_short else ""
-        if raw:
-            if len(raw) == 5 and raw.startswith("20"):
-                raw = raw[2:]
-            val = int(raw)
-            if (val % 10) in {1, 2, 3}:
-                return val
+        code = _extract_term_code(text)
+        if code is None:
+            normalized = re.sub(r"(?i)(?<![A-Za-z0-9_])HK-(?=\d)", "HK ", text)
+            code = _extract_term_code(normalized)
+        if code is None and re.fullmatch(r"HK\d{3}_D\d+", text, re.IGNORECASE):
+            code = _extract_term_code(text.replace("_", " "))
+        if code is not None:
+            return code
     if default is not None:
         return default
     now_hcm = datetime.now(_HCM_TZ)
@@ -80,6 +69,35 @@ def parse_semester_number(term_or_sem: str | int | None, *, default: int | None 
     if now_hcm.month <= 5:
         return ((now_hcm.year - 1) % 100) * 10 + 2
     return ((now_hcm.year - 1) % 100) * 10 + 3
+
+
+def resolve_current_term(now: datetime | None = None) -> str:
+    """Resolve the current HCMUT academic term using the HCM UTC+7 month rule."""
+    if now is None:
+        now_hcm = datetime.now(_HCM_TZ)
+    elif now.tzinfo is None:
+        now_hcm = now.replace(tzinfo=_HCM_TZ)
+    else:
+        now_hcm = now.astimezone(_HCM_TZ)
+    if now_hcm.month >= 8:
+        code = (now_hcm.year % 100) * 10 + 1
+    elif now_hcm.month <= 5:
+        code = ((now_hcm.year - 1) % 100) * 10 + 2
+    else:
+        code = ((now_hcm.year - 1) % 100) * 10 + 3
+    return format_semester_label(code)
+
+
+def advance_term(term: str | int | None, steps: int = 1) -> str:
+    """Advance a canonical academic term across semester and academic-year boundaries."""
+    code = parse_semester_number(None if term is None else term, default=0)
+    if code == 0 or code % 10 not in {1, 2, 3}:
+        raise ValueError(f"Invalid academic term: {term!r}")
+    year = code // 10
+    semester = code % 10
+    idx = year * 3 + (semester - 1) + steps
+    new_year, rem = divmod(idx, 3)
+    return format_semester_label(new_year * 10 + rem + 1)
 
 
 def format_semester_label(semester: int) -> str:
@@ -191,7 +209,7 @@ def _weeks_list_to_indexed_tuple(
     return tuple(w if w in unique_set else None for w in range(lo, hi + 1))
 
 
-def _is_row_unresolvable(row: TkbCalendarRow) -> bool:
+def _is_row_unresolvable(row: Any) -> bool:
     return not row.weeks or all(w is None for w in row.weeks)
 
 
@@ -258,7 +276,7 @@ def _fallback_semester_monday_utc(semester: int) -> datetime:
 
 
 def _is_synthetic_relative_row(
-    row: TkbCalendarRow,
+    row: Any,
     semester: int,
     week_of_index0: int | None,
     index_of_week1: int | None,
@@ -281,7 +299,7 @@ def _is_synthetic_relative_row(
     )
 
 
-def resolve_start_monday_utc(semester: int, rows: Sequence[TkbCalendarRow]) -> datetime:
+def resolve_start_monday_utc(semester: int, rows: Sequence[Any]) -> datetime:
     """Resolve the UTC midnight Monday of week index 0 for ``rows`` in ``semester``.
 
     Uses exact BKalendar Jan 4 ISO-week anchoring (handling HK1 year rollover ``49->03``,
@@ -406,6 +424,7 @@ __all__ = [
     "_is_synthetic_relative_row",
     "_monday_of_iso_week",
     "_weeks_list_to_indexed_tuple",
+    "advance_term",
     "date_of_index",
     "format_hcm_ical",
     "format_hcm_iso",
@@ -415,5 +434,6 @@ __all__ = [
     "parse_vn_datetime",
     "parse_week_pipe_string",
     "period_to_hm",
+    "resolve_current_term",
     "resolve_start_monday_utc",
 ]

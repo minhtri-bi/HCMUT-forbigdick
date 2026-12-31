@@ -863,6 +863,35 @@ def test_ctdt_reset_restores_original_courses_and_interactive_mode_no_cross_acco
     assert seen_cached == [None, None]
 
 
+def test_static_assets_are_pre_session_and_explicitly_no_cache(tmp_path: Path) -> None:
+    server, _st = webapp.create_server(
+        host="127.0.0.1",
+        port=0,
+        root_dir=tmp_path,
+        cloud_mode=True,
+        monitor=MybkHealthMonitor(enabled=False),
+        start_monitor=False,
+    )
+    port = int(server.server_address[1])
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        for path in ("/static/bkplan-dkmh-highlighter.user.js", "/static/styles.css"):
+            status, headers, body = _http_call("127.0.0.1", port, "GET", path)
+            assert status == 200
+            assert body
+            assert headers.get("cache-control") == "no-cache"
+            assert "set-cookie" not in headers
+
+        health_status, _, health_raw = _http_call("127.0.0.1", port, "GET", "/health")
+        assert health_status == 200
+        assert json.loads(health_raw.decode("utf-8"))["active_sessions"] == 0
+    finally:
+        server.shutdown()
+        th.join(timeout=3.0)
+        server.server_close()
+
+
 def test_static_blocked_templates_case_insensitive_security_headers_and_empty_request_dto(
     tmp_path: Path,
 ) -> None:

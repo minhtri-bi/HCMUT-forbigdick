@@ -7,7 +7,9 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from ..domain.calendar_math import parse_semester_number, resolve_current_term
 from ..domain.text import (
+    canonical_term,
     infer_student_intake_year,
     infer_target_semester_for_intake,
 )
@@ -21,18 +23,10 @@ _GEN_ED_CODE_PREFIXES = frozenset(
 )
 
 
-def _parse_term_pair(term: str) -> tuple[int, int] | None:
-    """Parse an HCMUT term token such as ``20261``, ``HK262``, or ``261`` into ``(year, sem)``."""
-    compact = re.sub(r"[\s_-]+", "", (term or "").strip().upper())
-    if not compact:
-        return None
-    m4 = re.search(r"(?:HK)?(20\d{2})([123])", compact)
-    if m4:
-        return int(m4.group(1)), int(m4.group(2))
-    m2 = re.search(r"(?:HK)?(\d{2})([123])", compact)
-    if m2:
-        return 2000 + int(m2.group(1)), int(m2.group(2))
-    return None
+def _parse_term_pair(term: str | int | None) -> tuple[int, int] | None:
+    """Parse a term through the canonical domain semester parser."""
+    code = parse_semester_number(term, default=0)
+    return (2000 + code // 10, code % 10) if code else None
 
 
 def _term_step_ahead(active_term: str, planning_term: str, has_active_courses: bool) -> int:
@@ -54,7 +48,7 @@ def infer_student_semesters(
     registered_d1: Iterable[str] | Mapping[str, str],
     earned_credits: int,
     active_credits: int,
-    term: str = "HK262",
+    term: str | None = None,
     active_term: str = "",
     target_semester: int | None = 4,
     program_name: str = "",
@@ -65,6 +59,7 @@ def infer_student_semesters(
     program_id: str = "",
 ) -> tuple[int | None, int]:
     """Infer ``(current_semester, planning_semester)`` without misreading CTĐT edition years."""
+    term = canonical_term(term) if term else resolve_current_term()
     active_set = {str(c).strip().upper() for c in active_codes if str(c).strip()}
     if isinstance(registered_d1, Mapping):
         d1_set = {str(c).strip().upper() for c in registered_d1 if str(c).strip()}
@@ -161,7 +156,7 @@ def infer_student_registration_profile(
     improvable: Mapping[str, Any],
     registered_d1: Mapping[str, str],
     section_groups: Iterable[str],
-    term: str = "HK262",
+    term: str | None = None,
     active_term: str = "",
     target_semester: int = 4,
     program_name: str = "",
@@ -170,6 +165,7 @@ def infer_student_registration_profile(
     focus_tracks: Iterable[Mapping[str, str]] = (),
 ) -> dict[str, Any]:
     """Infer comprehensive student academic profile and 1-click recommended registration presets."""
+    term = canonical_term(term) if term else resolve_current_term()
     # 1. Program detection confidence & explanation
     prog_id = str(program.get("program_id") or program.get("id") or "") if program else ""
     fac_id = str(program.get("faculty_id") or "") if program else ""

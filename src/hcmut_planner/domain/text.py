@@ -31,6 +31,74 @@ COURSE_CODE_RE = re.compile(rf"^{COURSE_CODE_PATTERN}$")
 COURSE_CODE_FIND_RE = re.compile(rf"\b({COURSE_CODE_PATTERN})\b")
 
 
+_TERM_CODE_RE = re.compile(
+    r"(?<![A-Za-z0-9_])"
+    r"(?:HK\s*(?P<hk>20(?:1[89]|2\d|3\d)[123]|(?:1[89]|2\d|3\d)[123])"
+    r"|(?P<full>20(?:1[89]|2\d|3\d)[123])"
+    r"|(?P<short>(?:1[89]|2\d|3\d)[123]))"
+    r"(?=$|[^A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_LONG_TERM_RE = re.compile(
+    r"(?<![A-Za-z0-9_])hoc\s*ky\s+(?P<sem>[123])\s+nam\s*hoc\s+"
+    r"(?P<start>20\d{2})\s*[-–]\s*(?P<end>20\d{2})(?=$|[^A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+
+
+def _extract_term_code(value: str) -> int | None:
+    """Extract a validated HCMUT academic term code from a bounded label."""
+    folded = fold_vi(value)
+    if re.search(r"\bphong\s+\d", folded):
+        return None
+    long_match = _LONG_TERM_RE.search(folded)
+    if long_match:
+        start_year = int(long_match.group("start"))
+        end_year = int(long_match.group("end"))
+        if end_year == start_year + 1 and 18 <= start_year % 100 <= 39:
+            return (start_year % 100) * 10 + int(long_match.group("sem"))
+        return None
+    match = _TERM_CODE_RE.search(value)
+    if not match:
+        normalized = re.sub(
+            r"(?i)(?<![A-Za-z0-9_])HK-(?=\d)",
+            "HK ",
+            value,
+        )
+        match = _TERM_CODE_RE.search(normalized)
+    if not match:
+        return None
+    raw = match.group("hk") or match.group("full") or match.group("short")
+    return int(raw[-3:])
+
+
+def is_summer_term(term: str | int | None) -> bool:
+    """Return True iff ``term`` denotes HCMUT Summer Semester (HK3 / *3, e.g. HK253, 20253)."""
+    if isinstance(term, int) and not isinstance(term, bool):
+        return term == 3 or (term % 10 == 3 and (100 <= term <= 999 or 20000 <= term <= 20999))
+    raw = str(term or "").strip()
+    if not raw:
+        return False
+    folded = fold_vi(raw)
+    if "hoc ky he" in folded or "hoc ki he" in folded:
+        return True
+    code = _extract_term_code(raw)
+    if code is not None:
+        return code % 10 == 3
+    return bool(re.fullmatch(r"(?:HK\s*)?3", raw, re.IGNORECASE))
+
+
+def canonical_term(value: str) -> str:
+    """Normalize common MyBK labels without inventing an offering term."""
+    if not isinstance(value, str):
+        raise TypeError("term must be a string")
+    raw = value.strip()
+    if not raw:
+        raise ValueError("term must not be empty")
+    code = _extract_term_code(raw)
+    return f"HK{code:03d}" if code is not None else raw
+
+
 def normalize_course_code(code: str) -> str:
     """Canonical uppercase stripped HCMUT course code."""
     return (code or "").strip().upper()
@@ -44,41 +112,6 @@ def format_weekday_vi(day: int) -> str:
 def format_weekday_short_vi(day: int) -> str:
     """Format HCMUT weekday integer (2..8) as short Vietnamese token (8 -> 'CN')."""
     return "CN" if int(day) == 8 else f"T{int(day)}"
-
-
-def is_summer_term(term: str | int | None) -> bool:
-    """Return True iff ``term`` denotes HCMUT Summer Semester (HK3 / *3, e.g. HK253, 20253)."""
-    if isinstance(term, int) and not isinstance(term, bool):
-        return (term % 10) == 3 and (100 <= term <= 999 or 20000 <= term <= 20999)
-    raw = str(term or "").strip()
-    if not raw:
-        return False
-    folded = fold_vi(raw)
-    if (
-        "hoc ky he" in folded
-        or "hoc ki he" in folded
-        or "hoc ky 3" in folded
-        or "hoc ki 3" in folded
-    ):
-        return True
-    compact = re.sub(r"[\s_-]+", "", raw.upper())
-    if re.search(r"(?:^|[^A-Z0-9])(?:HK)?(?:20)?\d{2}3(?:$|[^0-9])", compact):
-        return True
-    return compact in {"HK3", "3"}
-
-
-def canonical_term(value: str) -> str:
-    """Normalize common MyBK labels without inventing an offering term."""
-    if not isinstance(value, str):
-        raise TypeError("term must be a string")
-    compact = re.sub(r"[\s_-]+", "", value.strip().upper())
-    if re.fullmatch(r"\d{3}", compact):
-        return f"HK{compact}"
-    if re.fullmatch(r"HK\d{3}", compact):
-        return compact
-    if not compact:
-        raise ValueError("term must not be empty")
-    return value.strip()
 
 
 def norm_group_key(group: str) -> str:

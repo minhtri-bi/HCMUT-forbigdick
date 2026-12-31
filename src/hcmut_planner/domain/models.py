@@ -17,6 +17,7 @@ from pydantic import (
     model_validator,
 )
 
+from .calendar_math import resolve_current_term
 from .schedule import Campus, parse_week_mask, safe_parse_week_mask
 
 Code = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{1,19}$")]
@@ -307,7 +308,7 @@ OfferingState = Literal["scheduled", "demand", "tba", "empty", "failed"]
 
 
 class WorkspaceData(_Base):
-    term: str = "HK262"
+    term: str = Field(default_factory=resolve_current_term)
     dot_dk_name: str = ""
     available_dots: tuple[str, ...] = ()
     dot_start: str = ""

@@ -312,5 +312,8 @@ def test_confirmed_pass_breaks_historical_prerequisite_cycle() -> None:
 def test_canonical_term_normalizes_and_rejects_empty() -> None:
     assert canonical_term("261") == "HK261"
     assert canonical_term("hk-262") == "HK262"
+    assert canonical_term("20262") == "HK262"
+    assert canonical_term("Học kỳ 3 Năm học 2025-2026") == "HK253"
+    assert canonical_term("HK_713") == "HK_713"
     with pytest.raises(ValueError, match="empty"):
         canonical_term("   ")

@@ -6,6 +6,7 @@ import json
 import re
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -18,10 +19,12 @@ from hcmut_planner.app import state as app_state
 from hcmut_planner.app.schemas import ScanStartRequest
 from hcmut_planner.app.server import create_server
 from hcmut_planner.domain.calendar_math import (
+    advance_term,
     date_of_index,
     parse_semester_number,
     parse_week_pipe_string,
     period_to_hm,
+    resolve_current_term,
     resolve_start_monday_utc,
 )
 from hcmut_planner.domain.models import InteractiveFilter, TkbCalendarRow
@@ -137,6 +140,25 @@ def test_dkmh_schedule_window_parsing_and_quick_seat_api(tmp_path):
         server.shutdown()
         th.join()
         server.server_close()
+
+
+def test_semester_parser_rejects_internal_ids_and_rooms_and_accepts_long_labels() -> None:
+    assert parse_semester_number("HK_713", default=0) == 0
+    assert parse_semester_number("Phòng 203", default=0) == 0
+    assert parse_semester_number("20262") == 262
+    assert parse_semester_number("Học kỳ 3 Năm học 2025-2026") == 253
+
+
+def test_term_rollover_sequence_and_injected_current_date() -> None:
+    assert advance_term("HK253") == "HK261"
+    assert advance_term("HK261") == "HK262"
+    assert advance_term("HK262") == "HK263"
+    assert advance_term("HK263") == "HK271"
+    assert advance_term("HK261", -1) == "HK253"
+    assert (
+        resolve_current_term(datetime(2026, 12, 31, 12, tzinfo=timezone(timedelta(hours=7))))
+        == "HK261"
+    )
 
 
 def test_bkalendar_iso_week_resolver_paste_parser_and_dkmh_window_ics():
