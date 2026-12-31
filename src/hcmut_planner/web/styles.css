@@ -21139,9 +21139,10 @@ body.is-roadmap-mode .roadmap-blocks-grid {
 }
 
 .rm-zc-card {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 3;
+  row-gap: 7px;
   padding: 11px 12px;
   border-radius: var(--radius-md);
   background: var(--card-bg);
@@ -21453,7 +21454,6 @@ body.is-roadmap-mode .roadmap-blocks-grid {
 
 @media (max-width: 1400px) {
   .mybk-health-pill {
-    max-width: 148px;
     padding: 0 8px;
     font-size: var(--fs-xs);
   }
@@ -22955,7 +22955,6 @@ body.is-roadmap-mode .roadmap-blocks-grid {
   }
 
   .mybk-health-pill {
-    max-width: 224px;
     padding: 0 7px;
   }
 

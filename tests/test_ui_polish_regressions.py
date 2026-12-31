@@ -495,6 +495,9 @@ def test_live_ui_audit_wave4_polish_contracts() -> None:
     assert ".campus-trigger span {" not in responsive
     assert "@media (min-width: 981px) and (max-width: 1100px)" in responsive
     assert "max-width: 224px;" in monitor
+    assert "max-width: 148px;" not in monitor
+    assert "max-width: 132px;" not in responsive
+    assert "grid-template-rows: subgrid;" in roadmap
     assert (
         "flex-wrap: wrap;"
         in rail[rail.index("#candidateRoleChips {") : rail.index("#candidateRoleChips {") + 100]

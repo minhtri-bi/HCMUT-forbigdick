@@ -100,7 +100,6 @@
 
 @media (max-width: 1400px) {
   .mybk-health-pill {
-    max-width: 148px;
     padding: 0 8px;
     font-size: var(--fs-xs);
   }
