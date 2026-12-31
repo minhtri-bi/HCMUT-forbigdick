@@ -1025,3 +1025,90 @@ def test_slice2_week_mask_semester_hk1_january_and_exam_parsing() -> None:
     assert not exam_warnings and len(exam_events) == 1
     assert exam_events[0].term == "HK252"
     assert (exam_events[0].end_at - exam_events[0].start_at).seconds == 5400
+
+
+def test_parse_semester_number_supports_compound_and_vi_dot_codes() -> None:
+    from hcmut_planner.domain.calendar_math import parse_semester_number
+
+    assert parse_semester_number("HK262_D2_BS") == 262
+    assert parse_semester_number("HK262_Đ2") == 262
+    assert parse_semester_number("HK262_HC") == 262
+    assert parse_semester_number("HK_713", default=0) == 0
+
+
+def test_dynamic_defaults_preserve_explicit_hk262_across_owners() -> None:
+    from hcmut_planner.catalog.demo import build_demo_workspace_for_program
+    from hcmut_planner.catalog.store import load_hcmut_catalog
+    from hcmut_planner.domain.calendar_math import advance_term, resolve_current_term
+    from hcmut_planner.domain.models import WorkspaceData
+    from hcmut_planner.planner.eligibility import build_workspace_from_d2_capture
+    from hcmut_planner.rules.registration_profile import infer_student_registration_profile
+    from hcmut_planner.rules.standing import evaluate_standing
+
+    expected_term = resolve_current_term()
+    expected_prev = advance_term(expected_term, -1)
+
+    assert WorkspaceData().term == expected_term
+    assert WorkspaceData(term="HK262").term == "HK262"
+
+    standing = evaluate_standing(earned_credits=30, active_credits=0)
+    prof_default = infer_student_registration_profile(
+        program=None,
+        courses_by_code={},
+        assessments={},
+        standing=standing,
+        curriculum_health={},
+        earned_codes=set(),
+        active_codes=set(),
+        failed_codes=set(),
+        improvable={},
+        registered_d1={},
+        section_groups=(),
+    )
+    prof_explicit = infer_student_registration_profile(
+        program=None,
+        courses_by_code={},
+        assessments={},
+        standing=standing,
+        curriculum_health={},
+        earned_codes=set(),
+        active_codes=set(),
+        failed_codes=set(),
+        improvable={},
+        registered_d1={},
+        section_groups=(),
+        term="HK262",
+    )
+    assert prof_default["progress_summary"]["planning_term"] == expected_term
+    assert prof_explicit["progress_summary"]["planning_term"] == "HK262"
+
+    ws_d2 = build_workspace_from_d2_capture(
+        {},
+        catalog_enrichment={},
+        grades=[],
+        active=[],
+        registered_d1={},
+        earned_credits=30,
+    )
+    assert ws_d2.term == expected_term
+    assert ws_d2.active_term == expected_prev
+    assert ws_d2.dot_dk_name == f"{expected_term}_D2"
+    assert f"{expected_term}_D2" in " ".join(ws_d2.scan_audit.notes)
+
+    catalog = load_hcmut_catalog()
+    programs = catalog.get("programs", {})
+    seen_faculties: set[str] = set()
+    chosen: list[str] = []
+    for pid, prog in sorted(programs.items()):
+        fac = str(prog.get("faculty") or "")
+        if fac and pid and fac not in seen_faculties:
+            seen_faculties.add(fac)
+            chosen.append(pid)
+        if len(chosen) == 2:
+            break
+    assert len(chosen) == 2
+    for pid in chosen:
+        demo_ws = build_demo_workspace_for_program(pid, catalog=catalog)
+        assert demo_ws.term == expected_term
+        assert demo_ws.active_term == expected_prev
+        assert expected_term in demo_ws.dot_dk_name

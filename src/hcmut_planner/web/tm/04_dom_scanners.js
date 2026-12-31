@@ -629,12 +629,12 @@
             if (!codes[c].startsWith(wantedTermPrefix)) continue;
             const tier = rowLockInfo.closed ? 1 : 2;
             const sc = Math.max(0, scoreFallbackDotCode(codes[c], oc));
-             if (tier > bestTier || (tier === bestTier && sc > bestScore)) {
-               bestTier = tier;
-               bestScore = sc;
-               bestRow = tr;
-               bestDotCode = normalizeDotCode(codes[c]);
-             }
+            if (tier > bestTier || (tier === bestTier && sc > bestScore)) {
+              bestTier = tier;
+              bestScore = sc;
+              bestRow = tr;
+              bestDotCode = normalizeDotCode(codes[c]);
+            }
           }
         }
 

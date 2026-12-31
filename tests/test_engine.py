@@ -317,3 +317,16 @@ def test_canonical_term_normalizes_and_rejects_empty() -> None:
     assert canonical_term("HK_713") == "HK_713"
     with pytest.raises(ValueError, match="empty"):
         canonical_term("   ")
+
+
+def test_term_boundaries_handle_rooms_standalone_hk3_and_opaque_ids() -> None:
+    from hcmut_planner.domain.text import is_summer_term
+
+    assert is_summer_term("Học kỳ 3") is True
+    assert is_summer_term("Học kì 3") is True
+    assert is_summer_term("Học kỳ 3 Năm học 2025-2026 - Phòng 203") is True
+    assert is_summer_term("Phòng 203") is False
+    assert is_summer_term("HK_713") is False
+    assert is_summer_term("HK262") is False
+    assert canonical_term("HK262 - Phòng 203") == "HK262"
+    assert canonical_term("Học kỳ 3 Năm học 2025-2026 - Phòng 203") == "HK253"

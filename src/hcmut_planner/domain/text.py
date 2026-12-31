@@ -49,8 +49,6 @@ _LONG_TERM_RE = re.compile(
 def _extract_term_code(value: str) -> int | None:
     """Extract a validated HCMUT academic term code from a bounded label."""
     folded = fold_vi(value)
-    if re.search(r"\bphong\s+\d", folded):
-        return None
     long_match = _LONG_TERM_RE.search(folded)
     if long_match:
         start_year = int(long_match.group("start"))
@@ -58,12 +56,13 @@ def _extract_term_code(value: str) -> int | None:
         if end_year == start_year + 1 and 18 <= start_year % 100 <= 39:
             return (start_year % 100) * 10 + int(long_match.group("sem"))
         return None
-    match = _TERM_CODE_RE.search(value)
+    sanitized = re.sub(r"\bphong\s+\d+[a-z0-9.-]*", " ", folded, flags=re.IGNORECASE)
+    match = _TERM_CODE_RE.search(sanitized)
     if not match:
         normalized = re.sub(
             r"(?i)(?<![A-Za-z0-9_])HK-(?=\d)",
             "HK ",
-            value,
+            sanitized,
         )
         match = _TERM_CODE_RE.search(normalized)
     if not match:
@@ -80,7 +79,7 @@ def is_summer_term(term: str | int | None) -> bool:
     if not raw:
         return False
     folded = fold_vi(raw)
-    if "hoc ky he" in folded or "hoc ki he" in folded:
+    if "hoc ky he" in folded or "hoc ki he" in folded or re.search(r"\bhoc\s*k[yi]\s*3\b", folded):
         return True
     code = _extract_term_code(raw)
     if code is not None:
