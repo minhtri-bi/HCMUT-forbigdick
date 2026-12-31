@@ -1725,7 +1725,7 @@
     });
   }
 
-  /* ==== tm/04_dom_scanners.js ==== */
+  /* ==== tm/04a_dom_surfaces.js ==== */
   const SCREEN1_DOT_LOCK_RE =
     /getLichDangKyByDotDKId\s*\(\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*([^,)]+)(?:,\s*(?:'([^']*)'|"([^"]*)"))?/i;
   const SCREEN1_NAV_COOLDOWN_MS = 4000;
@@ -2151,6 +2151,7 @@
     return Boolean(state.doneCodes[target.code]) || isTargetLiveCompleted(target, regMap);
   }
 
+  /* ==== tm/04b_dom_screen1_screen2.js ==== */
   /* ---- Screen 1: Đợt Đăng ký Highlight, Auto-Scroll & Fast Read-Only Nav Open ---- */
 
   function getScreen1DotLockInfo(clickEl, rowEl) {
@@ -2720,6 +2721,7 @@
     }
   }
 
+  /* ==== tm/04c_dom_screen3_assistant.js ==== */
   /* ---- Screen 3: Search Controls Detection & Guided Sequential Assistant ---- */
 
   function findScreen3SearchControls() {
@@ -3741,6 +3743,7 @@
     renderScreen3SearchGuide(searchCtx, regMap, effTargets, conflicts);
   }
 
+  /* ==== tm/04d_dom_screen3_highlighters.js ==== */
   /* ---- Existing Screen 3 Highlighters (Course Rows, Paired gridTable, Registered Panels) ---- */
 
   function resolveGridTableCourseCode(table) {
@@ -4195,6 +4198,7 @@
     }
   }
 
+  /* ==== tm/04e_dom_orchestrator.js ==== */
   /* ---- Screen-Scoped Master Highlight Orchestrator (All 3 MyBK Screens) ---- */
 
   function hasVisibleScreen3Dom() {

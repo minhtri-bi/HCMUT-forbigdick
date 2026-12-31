@@ -31,7 +31,11 @@ WEB_TM_JS_MODULES: tuple[str, ...] = (
     "01_readonly_guard.js",
     "02_schedule_and_codes.js",
     "03_state_and_bridge.js",
-    "04_dom_scanners.js",
+    "04a_dom_surfaces.js",
+    "04b_dom_screen1_screen2.js",
+    "04c_dom_screen3_assistant.js",
+    "04d_dom_screen3_highlighters.js",
+    "04e_dom_orchestrator.js",
     "05_hud_ui.js",
 )
 WEB_TM_SOURCES: tuple[str, ...] = (

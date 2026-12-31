@@ -72,9 +72,13 @@ def test_wave46_tm_modular_assembly_ssot_and_package_data() -> None:
         if name != "01_readonly_guard.js":
             assert count == 0, f"Unexpected .click( in {name}: {count}"
 
-    # 5. Unified write-guard regex SSOT (no local duplicates in safeReadOnlyInteract or 04_dom_scanners.js)
+    # 5. Unified write-guard regex SSOT (no local duplicates in safeReadOnlyInteract or DOM scanner modules)
     guard_src = (TM_DIR / "01_readonly_guard.js").read_text(encoding="utf-8")
-    scanners_src = (TM_DIR / "04_dom_scanners.js").read_text(encoding="utf-8")
+    scanners_src = "".join(
+        (TM_DIR / name).read_text(encoding="utf-8")
+        for name in bundler.WEB_TM_JS_MODULES
+        if name.startswith("04")
+    )
     for ssot_sym in (
         "TM_WRITE_FN_RE",
         "TM_KET_QUA_DANG_KY_RE",
@@ -1093,7 +1097,10 @@ const assert = require("assert");
 const root = process.cwd();
 const guard = fs.readFileSync(`${root}/src/hcmut_planner/web/tm/01_readonly_guard.js`, "utf8").replace(/\r\n/g, "\n");
 const schedule = fs.readFileSync(`${root}/src/hcmut_planner/web/tm/02_schedule_and_codes.js`, "utf8").replace(/\r\n/g, "\n");
-const scanners = fs.readFileSync(`${root}/src/hcmut_planner/web/tm/04_dom_scanners.js`, "utf8").replace(/\r\n/g, "\n");
+const scanners = fs.readFileSync(
+  `${root}/src/hcmut_planner/web/tm/04b_dom_screen1_screen2.js`,
+  "utf8"
+).replace(/\r\n/g, "\n");
 const userscript = fs.readFileSync(
   `${root}/src/hcmut_planner/web/bkplan-dkmh-highlighter.user.js`,
   "utf8"
