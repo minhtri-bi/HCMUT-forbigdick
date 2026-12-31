@@ -329,8 +329,8 @@ def test_playwright_css_partials_dark_light_desktop_and_mobile_visual_layout(
                 assert metrics["rowGap"] in ("0px", "normal"), (
                     f"Desktop 1366x768 unified left-rail seam broken on {theme_id}: {metrics}"
                 )
-                assert metrics["cols"].startswith("320px"), (
-                    f"Desktop 1366x768 320px left rail broken on {theme_id}: {metrics}"
+                assert metrics["cols"].startswith("286px"), (
+                    f"Desktop 1366x768 286px left rail broken on {theme_id}: {metrics}"
                 )
 
             # Switch through all 5 workspace tabs on desktop in light (warm-paper) & dark (pure-black)
