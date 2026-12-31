@@ -92,7 +92,7 @@
 @media (min-width: 1025px) {
   .main-split {
     row-gap: 0;
-    grid-template-columns: 320px minmax(0, 1fr);
+    grid-template-columns: 286px minmax(0, 1fr);
   }
 
   .filter-bar {
@@ -327,12 +327,13 @@
 
   .topbar {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
     justify-content: space-between;
-    padding: 6px 9px;
-    gap: 5px;
-    border-radius: 16px;
+    padding: 5px 8px;
+    gap: 4px;
+    min-height: 48px;
+    border-radius: 14px;
   }
 
   .workspace-mode-switch {
@@ -407,7 +408,7 @@
     order: 2;
     margin-left: auto;
     flex: 0 1 auto;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     justify-content: flex-end;
     max-width: 100%;
     gap: 4px;
@@ -424,10 +425,11 @@
   }
 
   .theme-switcher-btn {
-    width: 28px;
-    height: 28px;
+    width: 34px;
+    height: 34px;
     padding: 0;
     justify-content: center;
+    border-radius: var(--radius-sm);
   }
 
   .popover-card.theme-popover {
@@ -443,10 +445,7 @@
   }
 
   .profile-pill {
-    padding: 4px 6px;
-    gap: 3px;
-    font-size: var(--fs-xs);
-    white-space: nowrap;
+    display: none;
   }
 
   #btnOpenLogin {
@@ -1675,8 +1674,18 @@
     display: none;
   }
 
-  .topbar-actions .mybk-health-pill .mhp-label-short {
-    display: inline;
+  body:not(.is-landing) .topbar .topbar-actions .mybk-health-pill.is-up .mhp-label-short,
+  body:not(.is-landing) .topbar .topbar-actions .mybk-health-pill.is-pending .mhp-label-short,
+  .topbar .topbar-actions .mybk-health-pill .mhp-label-short {
+    display: none;
+  }
+  .topbar .topbar-actions .mybk-health-pill {
+    padding: 0;
+    min-width: 34px;
+    justify-content: center;
+  }
+  .topbar-actions .topbar-more-trigger {
+    padding: 0 8px;
   }
 
   .calendar-mobile-quickbar {
@@ -1926,7 +1935,7 @@
 
 @media (min-width: 1025px) {
   .main-split {
-    grid-template-columns: 320px minmax(0, 1fr);
+    grid-template-columns: 286px minmax(0, 1fr);
     column-gap: 16px;
   }
 

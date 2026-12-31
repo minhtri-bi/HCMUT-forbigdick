@@ -750,11 +750,7 @@ html[data-effects="minimal"] *::after {
 }
 
 .settings-trigger-text {
-  display: inline;
-  max-width: 72px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: none;
 }
 
 .settings-section-label {

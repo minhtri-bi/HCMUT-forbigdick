@@ -46,6 +46,18 @@
   --surface-recessed: var(--glass-recessed);
   --surface-panel: var(--glass-pane);
   --surface-raised: var(--surface-float);
+  /* Unified Scrim & 7-Tier Z-Index Contract (Scrim UI v2) */
+  --scrim-canvas-dark: rgba(0, 0, 0, 0.78);
+  --scrim-canvas-light: rgba(243, 243, 244, 0.90);
+  --scrim-modal: rgba(0, 0, 0, 0.68);
+  --scrim-drawer: rgba(0, 0, 0, 0.52);
+  --z-canvas: 0;
+  --z-chrome: 10;
+  --z-sticky: 20;
+  --z-popover: 40;
+  --z-scrim: 60;
+  --z-modal: 70;
+  --z-toast: 90;
   --frost-panel: var(--card-bg);
   --frost-float: var(--surface-float);
   --frost-filter: none;

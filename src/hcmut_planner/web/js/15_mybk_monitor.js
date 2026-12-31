@@ -129,7 +129,7 @@
     return {
       tone: "is-pending",
       pillText: "MyBK · Đang đo...",
-      shortText: "...",
+      shortText: "MyBK",
       badgeText: "Đang đo...",
     };
   }

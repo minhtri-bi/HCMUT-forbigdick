@@ -54,7 +54,7 @@
 }
 
 #repairDialog::backdrop, #tuitionDialog::backdrop {
-  background: color-mix(in srgb, var(--canvas) 74%, transparent);
+  background: var(--scrim-modal, var(--backdrop-scrim));
 }
 
 :is(#repairDialog, #tuitionDialog) .repair-head {

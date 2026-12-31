@@ -22,10 +22,10 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 8px;
+  gap: 4px 6px;
   flex-wrap: wrap;
-  min-height: 44px;
-  padding: 5px 12px;
+  min-height: 42px;
+  padding: 4px 10px;
   border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   background: var(--table-head-bg);
   border-bottom: 1px solid var(--hairline-strong);

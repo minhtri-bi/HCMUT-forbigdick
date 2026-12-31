@@ -701,12 +701,12 @@ body:not(.is-landing) .topbar-actions .mybk-health-pill.is-pending .mhp-label-sh
 /* Settings Gear Corner Button */
 .settings-gear-btn {
   position: relative;
-  width: 32px;
-  height: 30px;
+  width: 34px;
+  height: 34px;
   padding: 0;
   justify-content: center;
   gap: 0;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
 }
 
 .settings-gear-icon {

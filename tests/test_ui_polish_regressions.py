@@ -427,3 +427,48 @@ def test_css_a11y_hygiene_docs_and_error_editorial_contracts() -> None:
     assert "font-size: 14px;" in err
     assert "@media (hover: hover) and (pointer: fine)" in err
     assert "@media (hover: hover) and (pointer: fine)" in docs
+
+
+def test_scrim_ui_redesign_phase3_contracts() -> None:
+    """Guard Phase 3 Scrim UI fixes: gear button, scrim tokens, campus opacity, GPA ticks, health label."""
+    web_dir = Path(__file__).resolve().parents[1] / "src" / "hcmut_planner" / "web"
+    tokens = (web_dir / "css" / "00_tokens.css").read_text(encoding="utf-8")
+    updates = (web_dir / "css" / "01_basecomponents_c_updates.css").read_text(encoding="utf-8")
+    a11y = (web_dir / "css" / "11_accessibility.css").read_text(encoding="utf-8")
+    campus = (web_dir / "css" / "01_campus_scene.css").read_text(encoding="utf-8")
+    drawers = (web_dir / "css" / "05a_drawers_and_login_modals.css").read_text(encoding="utf-8")
+    rescue = (web_dir / "css" / "03d_planner_rescue_and_glow.css").read_text(encoding="utf-8")
+    gpa_css = (web_dir / "css" / "07_gpa_studio.css").read_text(encoding="utf-8")
+    monitor_js = (web_dir / "js" / "15_mybk_monitor.js").read_text(encoding="utf-8")
+    index_html = (web_dir / "index.html").read_text(encoding="utf-8")
+
+    # P0 #1: Clean 34x34 icon-only gear button without visible colliding text
+    assert ".settings-trigger-text {\n  display: none;\n}" in a11y
+    gear_block = updates[
+        updates.index(".settings-gear-btn {") : updates.index(".settings-gear-btn {") + 220
+    ]
+    assert "width: 34px;" in gear_block and "height: 34px;" in gear_block
+
+    # P0 #2 & P1 #3: Campus opacity defaults to 12% clear (88% opaque grid) with compact horizon
+    assert "--campus-clear: 12%;" in campus
+    assert (
+        'id="campusGlass" class="settings-sfx-slider" min="0" max="75" step="5" value="12"'
+        in index_html
+    )
+
+    # P1 #6: No ambiguous "..." short label on health pill
+    assert 'id="mybkHealthShort">MyBK</span>' in index_html
+    assert 'shortText: "MyBK"' in monitor_js
+
+    # P2 #7: Unified scrim & z-index tokens wired across modals, drawers, and dialogs
+    for tok in ("--scrim-modal:", "--scrim-drawer:", "--z-modal: 70;"):
+        assert tok in tokens, f"Missing token {tok} in 00_tokens.css"
+    assert "var(--scrim-drawer, var(--backdrop-scrim))" in drawers
+    assert "var(--scrim-modal, var(--backdrop-scrim))" in drawers
+    assert "var(--scrim-modal, var(--backdrop-scrim))" in rescue
+
+    # P2 #8: GPA axis tick buttons have gap between number and classification label
+    axis_block = gpa_css[
+        gpa_css.index(".gpa-axis-mark.is-btn {") : gpa_css.index(".gpa-axis-mark.is-btn {") + 180
+    ]
+    assert "gap: 4px;" in axis_block

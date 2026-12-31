@@ -2,9 +2,9 @@
 
 /* Theme-Aware Canvas Surface (Solid Pure Black / Swiss Ash or Subtle Editorial Mesh) */
 body {
-  --campus-height: clamp(86px, 14dvh, 176px);
+  --campus-height: clamp(48px, 6dvh, 72px);
   --campus-dock: 0px;
-  --campus-clear: 50%;
+  --campus-clear: 12%;
   background-color: var(--canvas);
   background-image: var(--bg-mesh);
   background-attachment: fixed;
@@ -74,7 +74,7 @@ html[data-effects="minimal"] .campus-scene::after {
 
 /* Keep the campus visible outside the panels; shade reading surfaces locally. */
 body.is-landing {
-  --campus-height: clamp(136px, 21dvh, 248px);
+  --campus-height: clamp(68px, 10dvh, 112px);
 }
 
 .campus-scene {

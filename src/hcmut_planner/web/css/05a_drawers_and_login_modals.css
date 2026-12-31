@@ -5,8 +5,8 @@
 .drawer-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 70;
-  background: var(--backdrop-scrim);
+  z-index: var(--z-modal);
+  background: var(--scrim-drawer, var(--backdrop-scrim));
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   display: flex;
@@ -362,8 +362,8 @@
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 70;
-  background: var(--backdrop-scrim);
+  z-index: var(--z-modal);
+  background: var(--scrim-modal, var(--backdrop-scrim));
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
   display: flex;

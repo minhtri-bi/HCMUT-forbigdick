@@ -46,6 +46,18 @@
   --surface-recessed: var(--glass-recessed);
   --surface-panel: var(--glass-pane);
   --surface-raised: var(--surface-float);
+  /* Unified Scrim & 7-Tier Z-Index Contract (Scrim UI v2) */
+  --scrim-canvas-dark: rgba(0, 0, 0, 0.78);
+  --scrim-canvas-light: rgba(243, 243, 244, 0.90);
+  --scrim-modal: rgba(0, 0, 0, 0.68);
+  --scrim-drawer: rgba(0, 0, 0, 0.52);
+  --z-canvas: 0;
+  --z-chrome: 10;
+  --z-sticky: 20;
+  --z-popover: 40;
+  --z-scrim: 60;
+  --z-modal: 70;
+  --z-toast: 90;
   --frost-panel: var(--card-bg);
   --frost-float: var(--surface-float);
   --frost-filter: none;
@@ -1768,8 +1780,9 @@ body.is-scanning .topbar {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  padding: 5px 12px;
-  border-radius: var(--radius-pill);
+  min-height: 32px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink-secondary);
@@ -4884,12 +4897,12 @@ body:not(.is-landing) .topbar-actions .mybk-health-pill.is-pending .mhp-label-sh
 /* Settings Gear Corner Button */
 .settings-gear-btn {
   position: relative;
-  width: 32px;
-  height: 30px;
+  width: 34px;
+  height: 34px;
   padding: 0;
   justify-content: center;
   gap: 0;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
 }
 
 .settings-gear-icon {
@@ -5642,9 +5655,9 @@ body .settings-popover #roBadge,
 
 /* Theme-Aware Canvas Surface (Solid Pure Black / Swiss Ash or Subtle Editorial Mesh) */
 body {
-  --campus-height: clamp(86px, 14dvh, 176px);
+  --campus-height: clamp(48px, 6dvh, 72px);
   --campus-dock: 0px;
-  --campus-clear: 50%;
+  --campus-clear: 12%;
   background-color: var(--canvas);
   background-image: var(--bg-mesh);
   background-attachment: fixed;
@@ -5714,7 +5727,7 @@ html[data-effects="minimal"] .campus-scene::after {
 
 /* Keep the campus visible outside the panels; shade reading surfaces locally. */
 body.is-landing {
-  --campus-height: clamp(136px, 21dvh, 248px);
+  --campus-height: clamp(68px, 10dvh, 112px);
 }
 
 .campus-scene {
@@ -8436,7 +8449,7 @@ body.is-landing .landing-auth-card {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 332px minmax(0, 1fr);
+  grid-template-columns: 286px minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   grid-template-areas:
     "filter stage"
@@ -9064,10 +9077,10 @@ body.is-landing .landing-auth-card {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 8px;
+  gap: 4px 6px;
   flex-wrap: wrap;
-  min-height: 44px;
-  padding: 5px 12px;
+  min-height: 42px;
+  padding: 4px 10px;
   border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   background: var(--table-head-bg);
   border-bottom: 1px solid var(--hairline-strong);
@@ -11616,7 +11629,7 @@ html[data-theme="swiss-ash"] .slot-custom.is-cb-busy {
 }
 
 #repairDialog::backdrop, #tuitionDialog::backdrop {
-  background: color-mix(in srgb, var(--canvas) 74%, transparent);
+  background: var(--scrim-modal, var(--backdrop-scrim));
 }
 
 :is(#repairDialog, #tuitionDialog) .repair-head {
@@ -13871,8 +13884,8 @@ body.is-excluded-mode .conflict-grid {
 .drawer-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 70;
-  background: var(--backdrop-scrim);
+  z-index: var(--z-modal);
+  background: var(--scrim-drawer, var(--backdrop-scrim));
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   display: flex;
@@ -14228,8 +14241,8 @@ body.is-excluded-mode .conflict-grid {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 70;
-  background: var(--backdrop-scrim);
+  z-index: var(--z-modal);
+  background: var(--scrim-modal, var(--backdrop-scrim));
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
   display: flex;
@@ -19036,6 +19049,7 @@ input.gpa-target-input,
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 4px;
   min-width: 24px;
   min-height: 24px;
   border: none;
@@ -22965,7 +22979,7 @@ body.is-roadmap-mode .roadmap-blocks-grid {
 @media (min-width: 1025px) {
   .main-split {
     row-gap: 0;
-    grid-template-columns: 320px minmax(0, 1fr);
+    grid-template-columns: 286px minmax(0, 1fr);
   }
 
   .filter-bar {
@@ -23200,12 +23214,13 @@ body.is-roadmap-mode .roadmap-blocks-grid {
 
   .topbar {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
     justify-content: space-between;
-    padding: 6px 9px;
-    gap: 5px;
-    border-radius: 16px;
+    padding: 5px 8px;
+    gap: 4px;
+    min-height: 48px;
+    border-radius: 14px;
   }
 
   .workspace-mode-switch {
@@ -23280,7 +23295,7 @@ body.is-roadmap-mode .roadmap-blocks-grid {
     order: 2;
     margin-left: auto;
     flex: 0 1 auto;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     justify-content: flex-end;
     max-width: 100%;
     gap: 4px;
@@ -23297,10 +23312,11 @@ body.is-roadmap-mode .roadmap-blocks-grid {
   }
 
   .theme-switcher-btn {
-    width: 28px;
-    height: 28px;
+    width: 34px;
+    height: 34px;
     padding: 0;
     justify-content: center;
+    border-radius: var(--radius-sm);
   }
 
   .popover-card.theme-popover {
@@ -23316,10 +23332,7 @@ body.is-roadmap-mode .roadmap-blocks-grid {
   }
 
   .profile-pill {
-    padding: 4px 6px;
-    gap: 3px;
-    font-size: var(--fs-xs);
-    white-space: nowrap;
+    display: none;
   }
 
   #btnOpenLogin {
@@ -24548,8 +24561,18 @@ body.is-roadmap-mode .roadmap-blocks-grid {
     display: none;
   }
 
-  .topbar-actions .mybk-health-pill .mhp-label-short {
-    display: inline;
+  body:not(.is-landing) .topbar .topbar-actions .mybk-health-pill.is-up .mhp-label-short,
+  body:not(.is-landing) .topbar .topbar-actions .mybk-health-pill.is-pending .mhp-label-short,
+  .topbar .topbar-actions .mybk-health-pill .mhp-label-short {
+    display: none;
+  }
+  .topbar .topbar-actions .mybk-health-pill {
+    padding: 0;
+    min-width: 34px;
+    justify-content: center;
+  }
+  .topbar-actions .topbar-more-trigger {
+    padding: 0 8px;
   }
 
   .calendar-mobile-quickbar {
@@ -24799,7 +24822,7 @@ body.is-roadmap-mode .roadmap-blocks-grid {
 
 @media (min-width: 1025px) {
   .main-split {
-    grid-template-columns: 320px minmax(0, 1fr);
+    grid-template-columns: 286px minmax(0, 1fr);
     column-gap: 16px;
   }
 
@@ -25580,11 +25603,7 @@ html[data-effects="minimal"] *::after {
 }
 
 .settings-trigger-text {
-  display: inline;
-  max-width: 72px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: none;
 }
 
 .settings-section-label {
