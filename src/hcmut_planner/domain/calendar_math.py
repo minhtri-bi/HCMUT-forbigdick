@@ -57,10 +57,6 @@ def parse_semester_number(term_or_sem: str | int | None, *, default: int | None 
         if code is None:
             normalized = re.sub(r"(?i)(?<![A-Za-z0-9_])HK-(?=\d)", "HK ", text)
             code = _extract_term_code(normalized)
-        if code is None and re.fullmatch(
-            r"HK\d{3}_(?:[DĐ]\d+|HC|DC|BS|NC)(?:_[A-ZĐ0-9]+)*", text, re.IGNORECASE
-        ):
-            code = _extract_term_code(text.replace("_", " "))
         if code is not None:
             return code
     if default is not None:

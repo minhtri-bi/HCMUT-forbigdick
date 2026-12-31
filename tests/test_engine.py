@@ -328,5 +328,8 @@ def test_term_boundaries_handle_rooms_standalone_hk3_and_opaque_ids() -> None:
     assert is_summer_term("Phòng 203") is False
     assert is_summer_term("HK_713") is False
     assert is_summer_term("HK262") is False
+    assert is_summer_term("HK263_D1") is True
+    assert is_summer_term("HK262_D3") is False
+    assert is_summer_term("HK_263") is False
     assert canonical_term("HK262 - Phòng 203") == "HK262"
     assert canonical_term("Học kỳ 3 Năm học 2025-2026 - Phòng 203") == "HK253"

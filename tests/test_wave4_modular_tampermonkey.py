@@ -1091,13 +1091,13 @@ const vm = require("vm");
 const assert = require("assert");
 
 const root = process.cwd();
-const guard = fs.readFileSync(`${root}/src/hcmut_planner/web/tm/01_readonly_guard.js`, "utf8");
-const schedule = fs.readFileSync(`${root}/src/hcmut_planner/web/tm/02_schedule_and_codes.js`, "utf8");
-const scanners = fs.readFileSync(`${root}/src/hcmut_planner/web/tm/04_dom_scanners.js`, "utf8");
+const guard = fs.readFileSync(`${root}/src/hcmut_planner/web/tm/01_readonly_guard.js`, "utf8").replace(/\r\n/g, "\n");
+const schedule = fs.readFileSync(`${root}/src/hcmut_planner/web/tm/02_schedule_and_codes.js`, "utf8").replace(/\r\n/g, "\n");
+const scanners = fs.readFileSync(`${root}/src/hcmut_planner/web/tm/04_dom_scanners.js`, "utf8").replace(/\r\n/g, "\n");
 const userscript = fs.readFileSync(
   `${root}/src/hcmut_planner/web/bkplan-dkmh-highlighter.user.js`,
   "utf8"
-);
+).replace(/\r\n/g, "\n");
 
 function extractFunction(source, name) {
   const start = source.indexOf(`function ${name}(`);

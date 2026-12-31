@@ -36,7 +36,7 @@ _TERM_CODE_RE = re.compile(
     r"(?:HK\s*(?P<hk>20(?:1[89]|2\d|3\d)[123]|(?:1[89]|2\d|3\d)[123])"
     r"|(?P<full>20(?:1[89]|2\d|3\d)[123])"
     r"|(?P<short>(?:1[89]|2\d|3\d)[123]))"
-    r"(?=$|[^A-Za-z0-9_])",
+    r"(?=$|[^A-Za-z0-9]|_)",
     re.IGNORECASE,
 )
 _LONG_TERM_RE = re.compile(
