@@ -1,0 +1,570 @@
+/* ==========================================================================
+   Feature #1: Seat-Loss Backup Mode Bar & Action Chips
+   ========================================================================== */
+
+/* Group previews highlight only cells containing a real alternative section. */
+#timetableGrid .slot-block[draggable="true"] {
+  cursor: grab;
+}
+
+#timetableGrid td.repair-drop-target {
+  outline: 2px dashed var(--accent);
+  outline-offset: -3px;
+}
+
+#timetableGrid td.repair-drop-over {
+  outline-style: solid;
+  background: var(--accent-soft);
+}
+
+#repairNotice:not([hidden]), :is(#repairDialog, #tuitionDialog) .repair-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+#repairNotice:not([hidden]) {
+  margin: 0 0 8px;
+  border: 1px solid var(--amber-border);
+  border-radius: var(--radius-md);
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+  padding: 8px 12px;
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+#repairDialog, #tuitionDialog {
+  box-sizing: border-box;
+  width: min(500px, calc(100vw - 24px));
+  max-height: min(85dvh, 760px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: auto;
+  border: 1px solid var(--border-float);
+  border-radius: var(--radius-md);
+  background: var(--surface-float);
+  color: var(--ink);
+  box-shadow: var(--shadow-float);
+  padding: 0;
+  font: inherit;
+  line-height: 1.45;
+}
+
+#repairDialog::backdrop, #tuitionDialog::backdrop {
+  background: color-mix(in srgb, var(--canvas) 74%, transparent);
+}
+
+:is(#repairDialog, #tuitionDialog) .repair-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface-float);
+}
+
+#repairDialog h2, #repairDialog h3, #tuitionDialog h2 {
+  margin: 0;
+  font-size: var(--fs-lg);
+}
+
+#repairDialog h3 {
+  font-size: var(--fs-md);
+}
+
+#repairDialog .repair-body, #repairDialog .repair-option {
+  display: grid;
+  gap: 10px;
+  padding: 12px 16px;
+}
+
+#repairDialog .repair-option, #repairDialog .repair-group {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  background: var(--card-bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+}
+
+#repairDialog .repair-group {
+  display: grid;
+  gap: 3px;
+  padding: 9px 12px;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+#repairDialog .repair-group:hover, #repairDialog .repair-group:focus-visible {
+  border-color: var(--accent);
+}
+
+#repairDialog .repair-group span, #repairDialog .repair-status, #repairDialog dt {
+  color: var(--ink-secondary);
+  font-size: var(--fs-sm);
+}
+
+#repairDialog .repair-changes {
+  display: grid;
+  gap: 2px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+#repairDialog .repair-metrics {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 3px 12px;
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+
+#repairDialog dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (pointer: coarse) {
+  #repairDialog button, #repairNotice button, #coursePopover [data-repair-choose] {
+    min-height: 40px;
+  }
+}
+
+.backup-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-bottom: 10px;
+  padding: 8px 11px;
+  border-radius: var(--radius-md);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  box-shadow: inset 0 1px 0 var(--specular-rim-soft);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.backup-mode-bar[hidden] {
+  display: none;
+}
+
+.bmb-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.bmb-title {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--amber-ink);
+  white-space: nowrap;
+}
+
+.bmb-diff-pill {
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.bmb-chips {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.bmb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--rose-border);
+  background: var(--rose-soft);
+  color: var(--rose-ink);
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), transform 110ms var(--ease-out);
+}
+
+.bmb-chip:not(:disabled):active {
+  transform: scale(var(--press-scale-btn));
+}
+
+.bmb-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.edit-stability-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-bottom: 10px;
+  padding: 7px 11px;
+  border-radius: var(--radius-md);
+  background: var(--emerald-soft);
+  border: 1px solid var(--emerald-border);
+  box-shadow: inset 0 1px 0 var(--specular-rim-soft);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.edit-stability-bar[hidden] {
+  display: none;
+}
+
+.edit-stability-bar.is-shifted {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.edit-stability-bar.is-warn {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+}
+
+.esb-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.esb-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--emerald-ink);
+  white-space: nowrap;
+}
+
+.edit-stability-bar.is-shifted .esb-title {
+  color: var(--accent-ink);
+}
+
+.edit-stability-bar.is-warn .esb-title {
+  color: var(--amber-ink);
+}
+
+.esb-diff-pill {
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  max-width: 100%;
+}
+
+.esb-detail {
+  font-size: var(--fs-xs);
+  line-height: 1.42;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.esb-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.cp-btn-seatloss {
+  width: 100%;
+  justify-content: center;
+  margin-top: 6px;
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  color: var(--amber-ink);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cp-btn-seatloss:hover {
+    background: rgba(217, 119, 6, 0.22);
+    border-color: var(--amber);
+  }
+}
+
+/* ---- Xếp lịch: Unified Left Rail + Collapsible Sidebar + Single-Bar Stage ---- */
+.rail-footer {
+  flex: 0 0 auto;
+  padding: 7px 8px;
+  border-top: 1px solid var(--hairline);
+  background: var(--bar-tint);
+}
+
+.rail-excluded-link {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--hairline);
+  background: var(--btn-sec-bg);
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out);
+}
+
+.rail-excl-left,
+.rail-excl-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .rail-excluded-link:hover {
+    background: var(--btn-sec-hover);
+    border-color: var(--accent-border);
+    color: var(--ink);
+  }
+
+  /* Subtle compare button on plan cards (full AA contrast via quiet surface, never low opacity) */
+  .plan-card .plan-compare-btn {
+    opacity: 1;
+    background: transparent;
+    border-color: var(--hairline);
+    color: var(--ink-muted);
+    transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out);
+  }
+
+  .plan-card:hover .plan-compare-btn,
+  .plan-card:focus-within .plan-compare-btn {
+    background: var(--glass-recessed);
+    border-color: var(--hairline-strong);
+    color: var(--ink);
+  }
+}
+
+.sidebar-toggle-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--btn-sec-bg);
+  color: var(--ink-secondary);
+  flex-shrink: 0;
+}
+
+.sidebar-toggle-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+.stage-bar-right .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.calendar-mobile-quickbar {
+  display: none;
+}
+
+/* Unified Calendar Footer Bar (Legend + Vitals + Idle + Steps CTA in ONE calm row) */
+.calendar-foot-legend {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: var(--fs-xs);
+}
+
+.calendar-foot-vitals-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.calendar-foot-bar .idle-chip {
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+}
+
+/* ---- Interactive Timetable Block Glow (Main + BKalendar) & Button Proximity Spotlight ---- */
+.slot-block,
+.agenda-card,
+.bkal-grid-card {
+  position: relative;
+  overflow: hidden;
+  --block-glow-color: var(--accent);
+}
+
+.slot-block::before,
+.agenda-card::before,
+.bkal-grid-card::before,
+.rm-block-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  border-radius: inherit;
+  opacity: 0;
+  background: radial-gradient(
+    180px circle at var(--glow-x, 50%) var(--glow-y, 50%),
+    color-mix(in srgb, var(--block-glow-color, var(--accent)) 28%, transparent),
+    transparent 70%
+  );
+  transition: opacity 180ms var(--ease-out);
+}
+
+.slot-block::after,
+.agenda-card::after,
+.bkal-grid-card::after,
+.rm-block-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  padding: 1.5px;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    150px circle at var(--glow-x, 50%) var(--glow-y, 50%),
+    color-mix(in srgb, var(--block-glow-color, var(--accent)) 72%, transparent),
+    transparent 68%
+  );
+  -webkit-mask:
+    linear-gradient(#ffffff 0 0) content-box,
+    linear-gradient(#ffffff 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#ffffff 0 0) content-box,
+    linear-gradient(#ffffff 0 0);
+  mask-composite: exclude;
+  transition: opacity 180ms var(--ease-out);
+}
+
+.slot-block > *,
+.agenda-card > *,
+.bkal-grid-card > *,
+.rm-block-card > * {
+  position: relative;
+  z-index: 3;
+}
+
+/* Interactive Proximity Glow on & near Buttons & Segmented Controls */
+.btn:not(:disabled),
+.icon-btn:not(:disabled),
+.workspace-mode-btn,
+.steps-sort-btn,
+.cal-source-tab,
+.gpa-preset-chip {
+  position: relative;
+  overflow: hidden;
+}
+
+.btn:not(:disabled)::before,
+.icon-btn:not(:disabled)::before,
+.workspace-mode-btn::before,
+.steps-sort-btn::before,
+.cal-source-tab::before,
+.gpa-preset-chip::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    110px circle at var(--glow-x, 50%) var(--glow-y, 50%),
+    color-mix(in srgb, var(--accent) 24%, transparent),
+    transparent 70%
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
+  transition: opacity 160ms var(--ease-out);
+}
+
+.btn-primary:not(:disabled)::before {
+  background: radial-gradient(
+    110px circle at var(--glow-x, 50%) var(--glow-y, 50%),
+    color-mix(in srgb, var(--on-accent) 18%, transparent),
+    transparent 70%
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--on-accent) 26%, transparent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .slot-block.is-glow-active::before,
+  .agenda-card.is-glow-active::before,
+  .bkal-grid-card.is-glow-active::before,
+  .rm-block-card.is-glow-active::before {
+    opacity: 1;
+  }
+
+  .slot-block.is-glow-active::after,
+  .agenda-card.is-glow-active::after,
+  .bkal-grid-card.is-glow-active::after,
+  .rm-block-card.is-glow-active::after {
+    opacity: 1;
+  }
+
+  .slot-block.is-prox-glow:not(.is-glow-active)::after,
+  .bkal-grid-card.is-prox-glow:not(.is-glow-active)::after,
+  .rm-block-card.is-prox-glow:not(.is-glow-active)::after {
+    opacity: calc(var(--glow-prox, 0) * 0.65);
+  }
+
+  .slot-block:hover,
+  .bkal-grid-card:hover {
+    box-shadow:
+      inset 0 1px 0 var(--specular-rim),
+      var(--elev-shadow-hover);
+  }
+
+  .btn:not(:disabled).is-prox-glow::before,
+  .icon-btn:not(:disabled).is-prox-glow::before,
+  .workspace-mode-btn.is-prox-glow::before,
+  .steps-sort-btn.is-prox-glow::before,
+  .cal-source-tab.is-prox-glow::before,
+  .gpa-preset-chip.is-prox-glow::before {
+    opacity: calc(var(--glow-prox, 0) * 0.85);
+  }
+
+  .btn:not(:disabled):hover::before,
+  .icon-btn:not(:disabled):hover::before,
+  .workspace-mode-btn:hover::before,
+  .steps-sort-btn:hover::before,
+  .cal-source-tab:hover::before,
+  .gpa-preset-chip:hover::before {
+    opacity: 1;
+  }
+
+  .steps-launch-btn.is-tm-ready:not(:disabled):hover,
+  .tm-primary-install-btn.btn-primary:hover {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.24),
+      var(--elev-shadow-hover);
+  }
+}
