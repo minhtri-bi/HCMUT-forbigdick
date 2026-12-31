@@ -5655,9 +5655,9 @@ body .settings-popover #roBadge,
 
 /* Theme-Aware Canvas Surface (Solid Pure Black / Swiss Ash or Subtle Editorial Mesh) */
 body {
-  --campus-height: clamp(48px, 6dvh, 72px);
+  --campus-height: clamp(86px, 14dvh, 176px);
   --campus-dock: 0px;
-  --campus-clear: 12%;
+  --campus-clear: 50%;
   background-color: var(--canvas);
   background-image: var(--bg-mesh);
   background-attachment: fixed;
@@ -5727,7 +5727,7 @@ html[data-effects="minimal"] .campus-scene::after {
 
 /* Keep the campus visible outside the panels; shade reading surfaces locally. */
 body.is-landing {
-  --campus-height: clamp(68px, 10dvh, 112px);
+  --campus-height: clamp(136px, 21dvh, 248px);
 }
 
 .campus-scene {
@@ -5851,6 +5851,10 @@ body.is-landing {
 .campus-scene[data-glass]:not([hidden]) ~ .app-shell {
   --campus-glass: color-mix(in srgb, transparent var(--campus-clear), var(--table-bg));
   --campus-label: color-mix(in srgb, var(--card-bg) 92%, transparent);
+}
+
+html[data-scheme="light"] .campus-scene[data-glass]:not([hidden]) ~ .app-shell {
+  --campus-glass: color-mix(in srgb, transparent calc(var(--campus-clear) * 0.4), var(--table-bg));
 }
 
 /* Retaining the entry animation's opacity layer blocks backdrop sampling. */

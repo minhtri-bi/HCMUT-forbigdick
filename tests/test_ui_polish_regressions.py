@@ -449,10 +449,14 @@ def test_scrim_ui_redesign_phase3_contracts() -> None:
     ]
     assert "width: 34px;" in gear_block and "height: 34px;" in gear_block
 
-    # P0 #2 & P1 #3: Campus opacity defaults to 12% clear (88% opaque grid) with compact horizon
-    assert "--campus-clear: 12%;" in campus
+    # P0 #2 & P1 #3: Natural campus height & 50% dark glass, softened scrim on light themes
+    assert "--campus-height: clamp(86px, 14dvh, 176px);" in campus
+    assert "--campus-clear: 50%;" in campus
     assert (
-        'id="campusGlass" class="settings-sfx-slider" min="0" max="75" step="5" value="12"'
+        'html[data-scheme="light"] .campus-scene[data-glass]:not([hidden]) ~ .app-shell' in campus
+    )
+    assert (
+        'id="campusGlass" class="settings-sfx-slider" min="0" max="75" step="5" value="50"'
         in index_html
     )
 
