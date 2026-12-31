@@ -1,5 +1,17 @@
 [
   {
+    "id": "2026-12-31-mybk-monitor-va-seat-radar-o",
+    "deployed_at": "2026-12-31T15:55:44+07:00",
+    "title": "MyBK Monitor và Seat Radar ổn định hơn",
+    "bullets": [
+      "MyBK Monitor: chỉ hiển thị giờ cao điểm khi mốc ISO hợp lệ, tránh ngày giả trong cảnh báo tải.",
+      "MyBK Monitor: nút Kiểm tra trở về trạng thái sẵn sàng sau phản hồi thiếu dữ liệu và giữ đúng thời gian chờ khi MyBK từ chối kiểm tra.",
+      "Seat Radar: tự quét lại cơ hội khi đổi workspace hoặc học kỳ dù thứ hạng và điểm rubric không đổi.",
+      "Seat Radar: nút Đăng nhập đóng Radar và làm mới các trạng thái tạm để sinh viên bắt đầu phiên sạch hơn."
+    ],
+    "updates_tm_script": false
+  },
+  {
     "id": "2026-12-23-trong-nen-khuon-vien-tu-nhan",
     "deployed_at": "2026-12-23T19:40:17+07:00",
     "title": "Trong nền khuôn viên, tự nhận đợt ĐKMH mới nhất & sửa xuất lịch nhanh",

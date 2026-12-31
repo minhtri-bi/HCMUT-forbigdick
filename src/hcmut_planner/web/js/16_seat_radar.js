@@ -823,7 +823,12 @@
     renderRadarTopBadge();
     sfx()?.playPop("in");
     await refreshRadarState();
-    const discoverSig = `${state.selectedRank || 1}|${state.result?.clusters?.[0]?.rubric_score ?? ""}`;
+    const discoverSig = [
+      state.workspaceEpoch,
+      state.workspaceMeta?.term || "",
+      state.selectedRank || 1,
+      state.result?.clusters?.[0]?.rubric_score ?? "",
+    ].join("|");
     if (
       state.hasWorkspace &&
       state.result?.clusters?.length &&
@@ -995,10 +1000,17 @@
 
   $("btnRadarOpenLogin")?.addEventListener("click", () => {
     closeRadarModal(false);
-    if (typeof openModal === "function" && $("loginModal")) {
-      openModal($("loginModal"));
-    } else if ($("btnOpenLogin")) {
-      $("btnOpenLogin").click();
+    const loginBtn = $("btnOpenLogin");
+    if (loginBtn) {
+      loginBtn.click();
+      return;
+    }
+    const modal = $("loginModal");
+    if (!modal) return;
+    resetLoginModalTransientState();
+    applyDeploymentModeUi();
+    if (typeof openModal === "function") {
+      openModal(modal, $("btnRadarOpenLogin"));
     }
   });
 

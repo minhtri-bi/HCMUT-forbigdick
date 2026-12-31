@@ -26309,6 +26309,7 @@
     eventSource: null,
     pollTimer: null,
     pollInFlight: false,
+    checkNowInFlight: false,
     cooldownTimer: null,
     cooldownUntil: 0,
     alertEnabled: false,
@@ -26360,10 +26361,22 @@
   }
 
   function formatPeakStartShort(isoStr) {
-    if (!isoStr) return "09:00 08/12";
-    const m = String(isoStr).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/);
-    if (m) return `${m[4]} ${m[3]}/${m[2]}`;
-    return "09:00 08/12";
+    const raw = String(isoStr ?? "").trim();
+    if (!raw) return "--";
+    const m = raw.match(
+      /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})?$/
+    );
+    if (!m || Number.isNaN(Date.parse(raw))) return "--";
+    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    const chk = new Date(Date.UTC(y, mo - 1, d));
+    if (
+      chk.getUTCFullYear() !== y ||
+      chk.getUTCMonth() + 1 !== mo ||
+      chk.getUTCDate() !== d
+    ) {
+      return "--";
+    }
+    return `${m[4]}:${m[5]} ${m[3]}/${m[2]}`;
   }
 
   function getMonitorStatusMeta(status, latencyMs) {
@@ -26501,12 +26514,15 @@
     const snap = monitorState.snapshot;
     const remMs = Math.max(0, monitorState.cooldownUntil - Date.now());
     const remS = Math.ceil(remMs / 1000);
-    if (snap?.probe_in_flight) {
+    if (monitorState.checkNowInFlight) {
       btn.disabled = true;
       btn.textContent = "Đang đo...";
     } else if (remS > 0) {
       btn.disabled = true;
       btn.textContent = `Đợi ${remS}s`;
+    } else if (snap?.probe_in_flight) {
+      btn.disabled = true;
+      btn.textContent = "Đang đo...";
     } else {
       btn.disabled = false;
       btn.textContent = "Kiểm tra";
@@ -26516,6 +26532,10 @@
   function startMonitorCooldownTicker(seconds) {
     const secs = Math.max(0, Number(seconds || 0));
     if (secs <= 0) {
+      if (monitorState.cooldownUntil > Date.now()) {
+        syncMonitorCheckButtonUi();
+        return;
+      }
       monitorState.cooldownUntil = 0;
       if (monitorState.cooldownTimer) {
         clearInterval(monitorState.cooldownTimer);
@@ -27043,11 +27063,9 @@
   });
 
   $("btnMonitorCheckNow")?.addEventListener("click", async () => {
-    const btn = $("btnMonitorCheckNow");
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = "Đang đo...";
-    }
+    if (monitorState.checkNowInFlight) return;
+    monitorState.checkNowInFlight = true;
+    syncMonitorCheckButtonUi();
     try {
       const res = await apiPost("/api/monitor/check-now", {});
       if (res?.monitor) applyMonitorSnapshot(res.monitor);
@@ -27059,6 +27077,8 @@
       }
     } catch (err) {
       showToast(`Không thể kiểm tra ngay: ${err?.message || "Lỗi kết nối"}`, "error");
+    } finally {
+      monitorState.checkNowInFlight = false;
       syncMonitorCheckButtonUi();
     }
   });
@@ -27916,7 +27936,12 @@
     renderRadarTopBadge();
     sfx()?.playPop("in");
     await refreshRadarState();
-    const discoverSig = `${state.selectedRank || 1}|${state.result?.clusters?.[0]?.rubric_score ?? ""}`;
+    const discoverSig = [
+      state.workspaceEpoch,
+      state.workspaceMeta?.term || "",
+      state.selectedRank || 1,
+      state.result?.clusters?.[0]?.rubric_score ?? "",
+    ].join("|");
     if (
       state.hasWorkspace &&
       state.result?.clusters?.length &&
@@ -28088,10 +28113,17 @@
 
   $("btnRadarOpenLogin")?.addEventListener("click", () => {
     closeRadarModal(false);
-    if (typeof openModal === "function" && $("loginModal")) {
-      openModal($("loginModal"));
-    } else if ($("btnOpenLogin")) {
-      $("btnOpenLogin").click();
+    const loginBtn = $("btnOpenLogin");
+    if (loginBtn) {
+      loginBtn.click();
+      return;
+    }
+    const modal = $("loginModal");
+    if (!modal) return;
+    resetLoginModalTransientState();
+    applyDeploymentModeUi();
+    if (typeof openModal === "function") {
+      openModal(modal, $("btnRadarOpenLogin"));
     }
   });
 

@@ -1516,7 +1516,7 @@ def test_slice3_frontend_audit_regressions() -> None:
     m_sfx = re.search(r"/static/sfx\.js\?v=(\w+)", html)
     m_app = re.search(r"/static/app\.js\?v=(\w+)", html)
     assert m_css and m_sfx and m_app
-    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261223auditfix"
+    assert m_css.group(1) == m_sfx.group(1) == m_app.group(1) == "20261231monitorradar"
 
     # 2. Share->TM reads week_list before weeks fallback
     assert "Array.isArray(s.week_list) ? s.week_list : Array.isArray(s.weeks) ? s.weeks : []" in js
@@ -1568,3 +1568,239 @@ def test_slice3_frontend_audit_regressions() -> None:
     # 10. Repair dialog guards optional origin?.isConnected and expired scan resets examSchedule
     assert "if (origin?.isConnected && origin.getClientRects().length) origin.focus();" in js
     assert js.count("if (!state.hasMybkSession && state.examSchedule) resetExamSchedule();") >= 2
+
+
+@pytest.mark.skipif(not _NODE_AVAILABLE, reason="node not installed")
+def test_monitor_peak_start_rejects_missing_or_invalid_iso_node() -> None:
+    script = (
+        _SLICE_HELPER_JS
+        + r"""
+const code = sliceBetween("function formatPeakStartShort(", "function getMonitorStatusMeta(");
+const context = { console };
+vm.runInNewContext(code + "\nglobalThis.formatPeakStartShort = formatPeakStartShort;", context);
+const cases = [
+  [undefined, "--"],
+  [null, "--"],
+  ["", "--"],
+  ["not-an-iso", "--"],
+  ["2026-02-31T09:00:00+07:00", "--"],
+  ["2026-12-08T09:07:00+07:00", "09:07 08/12"],
+];
+for (const [input, expected] of cases) {
+  assert.strictEqual(context.formatPeakStartShort(input), expected);
+}
+console.log(JSON.stringify({ ok: true }));
+"""
+    )
+    assert _run_node(script, {"appJsPath": str(APP_JS)})["ok"] is True
+
+
+@pytest.mark.skipif(not _NODE_AVAILABLE, reason="node not installed")
+def test_monitor_check_now_finally_restores_button_for_missing_monitor_payload_node() -> None:
+    script = (
+        _SLICE_HELPER_JS
+        + r"""
+(async () => {
+const stateCode = sliceBetween("const monitorState = {", "function loadMonitorAlertPref(");
+const syncCode = sliceBetween("function syncMonitorCheckButtonUi(", "function applyMonitorSnapshot(");
+const handlerCode = sliceBetween(
+  '$("btnMonitorCheckNow")?.addEventListener("click"',
+  "function ensureMybkMonitorStreamRunning("
+);
+const button = {
+  disabled: false,
+  textContent: "",
+  addEventListener(_event, listener) {
+    this.listener = listener;
+  },
+};
+const dom = { btnMonitorCheckNow: button };
+const $ = (id) => dom[id] || null;
+const toasts = [];
+const context = {
+  console,
+  $,
+  apiPost: async () => ({}),
+  showToast: (message, tone) => toasts.push({ message, tone }),
+  sfx: () => ({ playTap() {} }),
+  setInterval: (fn) => {
+    context.intervalFn = fn;
+    return 1;
+  },
+  clearInterval: () => {},
+};
+vm.runInNewContext(
+  `${stateCode}\n${syncCode}\n${handlerCode}\nglobalThis.monitorState = monitorState;`,
+  context
+);
+
+let resolvePending;
+context.apiPost = () => new Promise((resolve) => {
+  resolvePending = resolve;
+});
+const pending = button.listener();
+assert.strictEqual(button.disabled, true);
+assert.strictEqual(button.textContent, "Đang đo...");
+context.monitorState.snapshot = { probe_in_flight: false };
+context.syncMonitorCheckButtonUi();
+assert.strictEqual(button.textContent, "Đang đo...", "Concurrent sync must preserve manual loading");
+resolvePending({ ok: true, accepted: true });
+await pending;
+assert.strictEqual(context.monitorState.checkNowInFlight, false);
+assert.strictEqual(button.disabled, false);
+assert.strictEqual(button.textContent, "Kiểm tra");
+
+context.apiPost = async () => ({ ok: true, accepted: false, retry_after_s: 4 });
+await button.listener();
+assert.strictEqual(context.monitorState.checkNowInFlight, false);
+assert.strictEqual(button.disabled, true);
+assert.match(button.textContent, /^Đợi \d+s$/);
+const cooldownUntil = context.monitorState.cooldownUntil;
+context.startMonitorCooldownTicker(0);
+assert.strictEqual(context.monitorState.cooldownUntil, cooldownUntil, "Stale zero cooldown must not erase active deadline");
+assert.strictEqual(button.disabled, true);
+assert.strictEqual(button.textContent, "Đợi 4s");
+assert.strictEqual(toasts.length, 1);
+context.monitorState.cooldownUntil = 0;
+console.log(JSON.stringify({ ok: true }));
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    )
+    assert _run_node(script, {"appJsPath": str(APP_JS)})["ok"] is True
+
+
+@pytest.mark.skipif(not _NODE_AVAILABLE, reason="node not installed")
+def test_seat_radar_discover_signature_includes_workspace_epoch_node() -> None:
+    script = (
+        _SLICE_HELPER_JS
+        + r"""
+(async () => {
+const code = sliceBetween("async function openRadarModal(", "function closeRadarModal(");
+const modal = { hidden: true };
+const dom = { radarModal: modal };
+const calls = [];
+const context = {
+  console,
+  document: { activeElement: null },
+  $: (id) => dom[id] || null,
+  openModal: () => {},
+  renderRadarTopBadge: () => {},
+  sfx: () => ({ playPop() {} }),
+  refreshRadarState: async () => {},
+  runRadarDiscover: (opts) => calls.push({ silent: opts.silent }),
+  state: {
+    hasWorkspace: true,
+    workspaceEpoch: 11,
+    workspaceMeta: { term: "HK262" },
+    selectedRank: 1,
+    result: { clusters: [{ rubric_score: 80 }] },
+  },
+  radarState: { lastDiscoverSig: "" },
+};
+vm.runInNewContext(
+  `${code}\nglobalThis.openRadarModal = openRadarModal; globalThis.radarState = radarState;`,
+  context
+);
+
+await context.openRadarModal();
+assert.strictEqual(calls.length, 1);
+context.state.workspaceEpoch = 12;
+await context.openRadarModal();
+assert.strictEqual(calls.length, 2, "Workspace epoch changes must rediscover");
+context.state.workspaceMeta.term = "HK263";
+await context.openRadarModal();
+assert.strictEqual(calls.length, 3, "Term changes must produce a distinct signature");
+console.log(JSON.stringify({ ok: true }));
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    )
+    assert _run_node(script, {"appJsPath": str(APP_JS)})["ok"] is True
+
+
+@pytest.mark.skipif(not _NODE_AVAILABLE, reason="node not installed")
+def test_seat_radar_open_login_resets_modal_transients_node() -> None:
+    script = (
+        _SLICE_HELPER_JS
+        + r"""
+const listenerCode = sliceBetween(
+  '$("btnRadarOpenLogin")?.addEventListener("click"',
+  '$("btnRadarToggleOpts")?.addEventListener("click"'
+);
+const elements = {
+  radarModal: { hidden: false },
+  loginModal: {},
+  btnRadarOpenLogin: {},
+  btnOpenLogin: {},
+  quickRefreshBanner: { hidden: false },
+  inpDotHint: { textContent: "stale dot" },
+  loginFormError: { textContent: "stale error" },
+};
+const calls = [];
+const $ = (id) => elements[id] || null;
+const resetLoginModalTransientState = () => {
+  calls.push("reset");
+  elements.quickRefreshBanner.hidden = true;
+  elements.inpDotHint.textContent = "";
+  elements.loginFormError.textContent = "";
+};
+const applyDeploymentModeUi = () => calls.push("mode");
+const openModal = (modal, trigger) => {
+  calls.push("open");
+  modal.hidden = false;
+  assert.strictEqual(trigger, elements.btnRadarOpenLogin);
+};
+const closeRadarModal = () => {
+  calls.push("close");
+  elements.radarModal.hidden = true;
+};
+elements.btnOpenLogin.addEventListener = (_event, listener) => {
+  elements.btnOpenLogin.listener = listener;
+};
+elements.btnOpenLogin.click = () => {
+  calls.push("delegate");
+  elements.btnOpenLogin.listener();
+};
+elements.btnOpenLogin.listener = () => {
+  resetLoginModalTransientState();
+  applyDeploymentModeUi();
+};
+elements.btnRadarOpenLogin.addEventListener = (_event, listener) => {
+  elements.btnRadarOpenLogin.listener = listener;
+};
+const context = {
+  console,
+  $,
+  closeRadarModal,
+  resetLoginModalTransientState,
+  applyDeploymentModeUi,
+  openModal,
+};
+vm.runInNewContext(listenerCode, context);
+
+elements.btnRadarOpenLogin.listener();
+assert.deepStrictEqual(calls, ["close", "delegate", "reset", "mode"]);
+assert.strictEqual(elements.radarModal.hidden, true);
+
+elements.btnOpenLogin.click = null;
+delete elements.btnOpenLogin;
+calls.length = 0;
+elements.radarModal.hidden = false;
+elements.quickRefreshBanner.hidden = false;
+elements.inpDotHint.textContent = "stale dot";
+elements.loginFormError.textContent = "stale error";
+elements.btnRadarOpenLogin.listener();
+assert.deepStrictEqual(calls, ["close", "reset", "mode", "open"]);
+assert.strictEqual(elements.radarModal.hidden, true);
+assert.strictEqual(elements.quickRefreshBanner.hidden, true);
+assert.strictEqual(elements.inpDotHint.textContent, "");
+assert.strictEqual(elements.loginFormError.textContent, "");
+console.log(JSON.stringify({ ok: true }));
+"""
+    )
+    assert _run_node(script, {"appJsPath": str(APP_JS)})["ok"] is True
