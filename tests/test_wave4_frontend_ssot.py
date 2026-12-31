@@ -81,7 +81,11 @@ def test_w44_manifest_order_module_ownership_and_tdz_guard(tmp_path: Path) -> No
     # Ownership invariants across refactored modules
     m00 = (JS_DIR / "00_schedule_primitives.js").read_text(encoding="utf-8")
     m01 = (JS_DIR / "01_theme_studio.js").read_text(encoding="utf-8")
-    m04 = (JS_DIR / "04_planner_grid.js").read_text(encoding="utf-8")
+    m04 = "".join(
+        (JS_DIR / name).read_text(encoding="utf-8")
+        for name in bundler.WEB_JS_MODULES
+        if name.startswith("04")
+    )
     m05 = (JS_DIR / "05_dkmh_guide_and_excluded.js").read_text(encoding="utf-8")
     m06 = (JS_DIR / "06_gpa_studio.js").read_text(encoding="utf-8")
     m07 = (JS_DIR / "07_course_popover_and_flows.js").read_text(encoding="utf-8")
