@@ -146,12 +146,12 @@ def test_wave46_tm_bundler_invariants_reject_regressions() -> None:
     assert bundler.find_tdz_forward_refs(TM_DIR, bundler.WEB_TM_JS_MODULES) == []
 
     # 3. 3-way version drift is rejected (both @version vs SCRIPT_VERSION and vs TM_EXPECTED_VERSION)
-    tm_bad_meta = re.sub(r"@version\s+1\.2\.7", "@version      1.2.6", tm_ok, count=1)
+    tm_bad_meta = re.sub(r"@version\s+1\.2\.8", "@version      1.2.6", tm_ok, count=1)
     issues_meta = bundler.check_tm_bundle_invariants(tm_bad_meta, app_ok)
     assert any("3-way Tampermonkey version mismatch" in msg for msg in issues_meta)
 
     app_bad_ver = app_ok.replace(
-        'const TM_EXPECTED_VERSION = "1.2.7";', 'const TM_EXPECTED_VERSION = "1.2.6";', 1
+        'const TM_EXPECTED_VERSION = "1.2.8";', 'const TM_EXPECTED_VERSION = "1.2.6";', 1
     )
     issues_app = bundler.check_tm_bundle_invariants(tm_ok, app_bad_ver)
     assert any("3-way Tampermonkey version mismatch" in msg for msg in issues_app)
@@ -246,7 +246,7 @@ def test_wave46_tm_css_wcag_aa_contrast_and_zero_ocean_blue() -> None:
 
 
 def test_wave46_tm_runtime_guards_screen_scope_memoized_hud_and_allowlist() -> None:
-    """Execute assembled userscript v1.2.7 in Node VM to verify Wave 4.6 runtime contracts."""
+    """Execute assembled userscript v1.2.8 in Node VM to verify Wave 4.6 runtime contracts."""
     node_bin = shutil.which("node")
     if not node_bin:
         pytest.skip("Node.js not available in PATH")
@@ -736,7 +736,7 @@ function createEnv(opts = {}) {
   });
   okEnv.body.appendChild(new okEnv.Element("div", { id: "tmHelperBar" }));
   okEnv.boot();
-  assert.strictEqual(okEnv.doc.documentElement.dataset.bkplanTmVersion, "1.2.7");
+  assert.strictEqual(okEnv.doc.documentElement.dataset.bkplanTmVersion, "1.2.8");
   okEnv.dispatchWindowMessage({
     type: "bkplan-tm-push",
     payload: {
@@ -748,7 +748,7 @@ function createEnv(opts = {}) {
   });
   assert.strictEqual(okEnv.postedMessages.length, 1);
   assert.strictEqual(okEnv.postedMessages[0].data.type, "bkplan-tm-ack");
-  assert.strictEqual(okEnv.postedMessages[0].data.version, "1.2.7");
+  assert.strictEqual(okEnv.postedMessages[0].data.version, "1.2.8");
 
   // Wildcard, retired onrender.com, and ALL *.hcmut.edu.vn domains must remain strictly blocked
   for (const badHost of [
@@ -1077,3 +1077,132 @@ console.log("WAVE46_TM_RUNTIME_OK");
     )
     assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "WAVE46_TM_RUNTIME_OK" in proc.stdout
+
+
+def test_wave47_tm_dot_code_generalization_and_fallback_ranking_node() -> None:
+    """Exercise Unicode-safe dot parsing and backend-parity fallback ranking in Node."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("Node.js not available in PATH")
+
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const root = process.cwd();
+const guard = fs.readFileSync(`${root}/src/hcmut_planner/web/tm/01_readonly_guard.js`, "utf8");
+const schedule = fs.readFileSync(`${root}/src/hcmut_planner/web/tm/02_schedule_and_codes.js`, "utf8");
+const scanners = fs.readFileSync(`${root}/src/hcmut_planner/web/tm/04_dom_scanners.js`, "utf8");
+const userscript = fs.readFileSync(
+  `${root}/src/hcmut_planner/web/bkplan-dkmh-highlighter.user.js`,
+  "utf8"
+);
+
+function extractFunction(source, name) {
+  const start = source.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, `Missing ${name}`);
+  let depth = 0;
+  let opened = false;
+  for (let i = source.indexOf("{", start); i < source.length; i++) {
+    if (source[i] === "{") {
+      depth += 1;
+      opened = true;
+    } else if (source[i] === "}" && opened && --depth === 0) {
+      return source.slice(start, i + 1);
+    }
+  }
+  throw new Error(`Unclosed ${name}`);
+}
+
+const findDecl = guard.match(/  const DOT_CODE_FIND_RE =[\s\S]*?;\n/)[0];
+const testDecl = guard.match(/  const DOT_CODE_TEST_RE =[\s\S]*?;\n/)[0];
+const mainDecl = schedule.match(/  const MAIN_DOT_RE =[\s\S]*?;\n/)[0];
+const source = [
+  findDecl,
+  testDecl,
+  mainDecl,
+  extractFunction(schedule, "normalizeDotCode"),
+  extractFunction(scanners, "scoreFallbackDotCode"),
+].join("\n") + `
+globalThis.__dotCodeFindRe = DOT_CODE_FIND_RE;
+globalThis.__dotCodeTestRe = DOT_CODE_TEST_RE;
+globalThis.__mainDotRe = MAIN_DOT_RE;
+globalThis.__normalizeDotCode = normalizeDotCode;
+globalThis.__scoreFallbackDotCode = scoreFallbackDotCode;
+`;
+const context = {};
+vm.runInNewContext(source, context);
+
+function codesInDomRow(text) {
+  context.__dotCodeFindRe.lastIndex = 0;
+  return Array.from(String(text).matchAll(context.__dotCodeFindRe), (m) =>
+    context.__normalizeDotCode(m[1])
+  );
+}
+
+assert.strictEqual(context.__normalizeDotCode("HK262_Đ2"), "HK262_D2");
+assert.strictEqual(context.__normalizeDotCode("HK262_Đ3"), "HK262_D3");
+const detected = codesInDomRow(
+  "HK262_Đ2 HK262_Đ3 HK262_D2_BS HK262_D2_HC HK262_DC HK262_HC2 HK262_BS2 HK262_NC"
+);
+assert.deepStrictEqual(detected, [
+  "HK262_D2",
+  "HK262_D3",
+  "HK262_D2_BS",
+  "HK262_D2_HC",
+  "HK262_DC",
+  "HK262_HC2",
+  "HK262_BS2",
+  "HK262_NC",
+]);
+assert.deepStrictEqual(codesInDomRow("HK262_Đ"), ["HK262_D"]);
+assert.deepStrictEqual(codesInDomRow("DT262_D2"), ["DT262_D2"]);
+assert.deepStrictEqual(codesInDomRow("DTQ262_D2"), []);
+assert.deepStrictEqual(codesInDomRow("HK251_D1 HK273_D3"), ["HK251_D1", "HK273_D3"]);
+
+const accepted = [
+  "HK262_D2_BS",
+  "HK262_D2_HC",
+  "HK262_DC",
+  "HK262_HC2",
+  "HK262_BS2",
+  "HK262_NC",
+  "DT262_D2",
+  "HK251_D1",
+  "HK273_D3",
+];
+for (const code of accepted) assert.ok(context.__mainDotRe.test(code), code);
+
+function score(code) {
+  return context.__scoreFallbackDotCode(code, "");
+}
+const intraTerm = ["HK262_NC", "HK262_D1", "HK262_D1_HC", "HK262_D2", "HK262_D2_HC", "HK262_D3", "HK262_HC", "HK262_BS"];
+for (let i = 1; i < intraTerm.length; i++) {
+  assert.ok(score(intraTerm[i]) > score(intraTerm[i - 1]), `${intraTerm[i]} must outrank ${intraTerm[i - 1]}`);
+}
+assert.ok(score("HK263_D1") > score("HK262_BS"), "newer term must outrank older term");
+for (const malformed of ["", "garbage", "DTQ262_D2", "HK262_UNKNOWN"]) {
+  assert.strictEqual(score(malformed), -1, malformed);
+}
+const syntheticDomRows = ["", "<tr><td></td></tr>", "<tr><td>malformed</td></tr>", "<tr><td>HK262_NC</td></tr>"];
+const candidates = syntheticDomRows.flatMap(codesInDomRow);
+assert.deepStrictEqual(candidates, ["HK262_NC"]);
+
+assert.strictEqual((userscript.match(/\.click\(/g) || []).length, 1);
+const gateStart = userscript.indexOf("function safeReadOnlyInteract(");
+const gateEnd = userscript.indexOf("\n  function ", gateStart + 1);
+const clickAt = userscript.indexOf(".click(");
+assert.ok(gateStart >= 0 && gateEnd > gateStart && clickAt > gateStart && clickAt < gateEnd);
+console.log("WAVE47_TM_DOT_CODE_OK");
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", harness],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        cwd=REPO_ROOT,
+    )
+    assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "WAVE47_TM_DOT_CODE_OK" in proc.stdout

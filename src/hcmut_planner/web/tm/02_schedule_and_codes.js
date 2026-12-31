@@ -9,7 +9,8 @@
     return /\d/.test(s);
   }
   const SEATS_RE = /^(\d+)\s*\/\s*(\d+)$/;
-  const MAIN_DOT_RE = /^HK(\d{3})_(D(\d+)|HC|BS)$/i;
+  const MAIN_DOT_RE =
+    /^(?:HK|DT)(\d{3})_((?:[DĐ]\d+(?:_(?:BS|HC|DC|NC)\d*)?|(?:HC|DC|BS|NC)\d*))$/i;
 
   function normalizeCode(raw) {
     const clean = String(raw || "").trim().toUpperCase();
@@ -496,6 +497,7 @@
     const clean = String(raw || "")
       .trim()
       .toUpperCase()
+      .replace(/Đ/g, "D")
       .replace(/\s+/g, "_");
     return clean.slice(0, 40);
   }

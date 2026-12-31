@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BK Plan — Trợ lý tô sáng MyBK DKMH (Chỉ đọc 100%)
 // @namespace    https://github.com/minhtri-bi/HCMUT-forbigdick
-// @version      1.2.7
+// @version      1.2.8
 // @updateURL    https://bk-app.up.railway.app/static/bkplan-dkmh-highlighter.user.js
 // @downloadURL  https://bk-app.up.railway.app/static/bkplan-dkmh-highlighter.user.js
 // @description  Trợ lý 3 màn hình MyBK DKMH theo phương án BK Plan: tự mở đúng Đợt ĐKMH & nút Đăng ký/Hiệu chỉnh (chỉ đọc), tô sáng & cuộn mượt khi hủy/đổi môn Đ1, tự đối chiếu Đ1 khi mở từ mã chia sẻ, tự điền & tìm từng môn rồi dừng chờ bạn tự bấm Chọn/Hủy. Tuyệt đối không tự đăng ký, không tự hủy, không gửi yêu cầu mạng.
@@ -20,7 +20,7 @@
 
   /* ==== tm/01_readonly_guard.js ==== */
   const APP_ID = "bk-plan-dkmh-highlighter";
-  const SCRIPT_VERSION = "1.2.7";
+  const SCRIPT_VERSION = "1.2.8";
   const STORAGE_KEY = "bkplan_dkmh_targets_v1";
   const CUSTOM_HOSTS_STORAGE_KEY = "bkplan_allowed_hosts_v1";
   const HUD_ID = "bkplan-tm-hud";
@@ -38,8 +38,10 @@
   // Shared course/dot/screen patterns used across read-only guards, parsers, and DOM scanners
   const COURSE_CODE_EXACT_RE = /^[A-Z]{2}\d{3}[0-9A-Z]$/;
   const COURSE_CODE_FIND_RE = /\b([A-Z]{2}\d{3}[0-9A-Z])\b/;
-  const DOT_CODE_FIND_RE = /\b((?:HK|DT)\d{3}_[A-Z0-9]+)\b/gi;
-  const DOT_CODE_TEST_RE = /\b(?:HK|DT)\d{3}_[A-Z0-9]+\b/i;
+  const DOT_CODE_FIND_RE =
+    /(?<![A-Za-z0-9_Đđ])((?:HK|DT)\d{3}_[A-ZĐ0-9]+(?:_[A-ZĐ0-9]+)*)(?![A-Za-z0-9_Đđ])/giu;
+  const DOT_CODE_TEST_RE =
+    /(?<![A-Za-z0-9_Đđ])(?:HK|DT)\d{3}_[A-ZĐ0-9]+(?:_[A-ZĐ0-9]+)*(?![A-Za-z0-9_Đđ])/iu;
   const SCREEN1_DOT_ONCLICK_RE =
     /(?:getLichDangKyByDotDKId|getDanhSachDotDK|ketQuaDangKyView)\s*\(/i;
   const SCREEN2_CTA_EXACT_RE = /^(?:đăng\s*ký\s*\/\s*hiệu\s*chỉnh|hiệu\s*chỉnh\s*đăng\s*ký)$/i;
@@ -275,7 +277,8 @@
     return /\d/.test(s);
   }
   const SEATS_RE = /^(\d+)\s*\/\s*(\d+)$/;
-  const MAIN_DOT_RE = /^HK(\d{3})_(D(\d+)|HC|BS)$/i;
+  const MAIN_DOT_RE =
+    /^(?:HK|DT)(\d{3})_((?:[DĐ]\d+(?:_(?:BS|HC|DC|NC)\d*)?|(?:HC|DC|BS|NC)\d*))$/i;
 
   function normalizeCode(raw) {
     const clean = String(raw || "").trim().toUpperCase();
@@ -762,6 +765,7 @@
     const clean = String(raw || "")
       .trim()
       .toUpperCase()
+      .replace(/Đ/g, "D")
       .replace(/\s+/g, "_");
     return clean.slice(0, 40);
   }
@@ -2222,20 +2226,20 @@
   }
 
   function scoreFallbackDotCode(dotCode, rowOnclick) {
-    const m = MAIN_DOT_RE.exec(dotCode);
+    const norm = normalizeDotCode(dotCode), m = MAIN_DOT_RE.exec(norm);
     if (!m) return -1;
-    const termNum = Number(m[1]) || 0;
-    const roundToken = m[2].toUpperCase();
-    let roundRank = 10;
-    if (roundToken === "HC") roundRank = 35;
-    else if (roundToken === "BS") roundRank = 30;
-    else if (m[3]) roundRank = 10 + Number(m[3]);
-    let openBonus = 0;
-    const oc = String(rowOnclick || "");
-    if (/getLichDangKyByDotDKId\s*\([^,]+,[^,]+,[^,]+,\s*(?:false|0|''|"")/i.test(oc)) {
-      openBonus = 100000;
+    const token = m[2].toUpperCase(), plain = /^(?:BS|HC|DC|NC)(\d*)$/.exec(token), compound = /^D(\d+)(?:_(BS|HC|DC)(\d*))?$/.exec(token);
+    let roundRank = -1;
+    if (plain) {
+      const num = Number(plain[1]) || 1;
+      roundRank = (token.startsWith("BS") ? 400 : token.startsWith("NC") ? 100 : 300) + Math.min(num, 99);
+    } else if (compound) {
+      const dNum = Math.min(Number(compound[1]) || 0, 9);
+      roundRank = compound[2] === "BS" ? 400 + Math.min(Number(compound[3]) || 1, 99) : 200 + dNum * 10 + (compound[2] ? 1 : 0);
     }
-    return openBonus + termNum * 100 + roundRank;
+    if (roundRank < 0) return -1;
+    const openBonus = /getLichDangKyByDotDKId\s*\([^,]+,[^,]+,[^,]+,\s*(?:false|0|''|"")/i.test(String(rowOnclick || "")) ? 1000000 : 0;
+    return openBonus + (Number(m[1]) || 0) * 1000 + roundRank;
   }
 
   function getRowJoinedText(tr) {
@@ -2336,7 +2340,8 @@
         DOT_CODE_FIND_RE.lastIndex = 0;
         let match;
         while ((match = DOT_CODE_FIND_RE.exec(rowTxt)) !== null) {
-          codes.push(match[1].toUpperCase());
+          const code = normalizeDotCode(match[1]);
+          if (code) codes.push(code);
         }
         if (codes.length === 0) continue;
 
@@ -2352,12 +2357,12 @@
             if (!codes[c].startsWith(wantedTermPrefix)) continue;
             const tier = rowLockInfo.closed ? 1 : 2;
             const sc = Math.max(0, scoreFallbackDotCode(codes[c], oc));
-            if (tier > bestTier || (tier === bestTier && sc > bestScore)) {
-              bestTier = tier;
-              bestScore = sc;
-              bestRow = tr;
-              bestDotCode = codes[c];
-            }
+             if (tier > bestTier || (tier === bestTier && sc > bestScore)) {
+               bestTier = tier;
+               bestScore = sc;
+               bestRow = tr;
+               bestDotCode = normalizeDotCode(codes[c]);
+             }
           }
         }
 
@@ -2368,7 +2373,7 @@
               bestTier = 0;
               bestScore = sc;
               bestRow = tr;
-              bestDotCode = codes[c];
+              bestDotCode = normalizeDotCode(codes[c]);
             }
           }
         }
@@ -2379,9 +2384,8 @@
         for (let i = 0; i < rows.length; i++) {
           DOT_CODE_FIND_RE.lastIndex = 0;
           const mAny = DOT_CODE_FIND_RE.exec(getRowJoinedText(rows[i]));
-          if (mAny) {
+          if (mAny && (bestDotCode = normalizeDotCode(mAny[1]))) {
             bestRow = rows[i];
-            bestDotCode = mAny[1].toUpperCase();
             break;
           }
         }

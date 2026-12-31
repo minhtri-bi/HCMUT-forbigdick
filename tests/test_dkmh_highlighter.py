@@ -44,8 +44,8 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
             body = resp.read().decode("utf-8")
 
         assert "// ==UserScript==" in body
-        assert re.search(r"@version\s+1\.2\.7\b", body) is not None
-        assert 'SCRIPT_VERSION = "1.2.7"' in body
+        assert re.search(r"@version\s+1\.2\.8\b", body) is not None
+        assert 'SCRIPT_VERSION = "1.2.8"' in body
         assert "@updateURL" in body and "@downloadURL" in body
         assert (
             re.search(
@@ -171,7 +171,7 @@ def test_webapp_serves_readonly_tampermonkey_highlighter_and_ui_wiring(tmp_path:
         with urlopen(f"{base}/static/app.js") as resp:
             assert resp.status == 200
             app_js = resp.read().decode("utf-8")
-        assert 'TM_EXPECTED_VERSION = "1.2.7"' in app_js
+        assert 'TM_EXPECTED_VERSION = "1.2.8"' in app_js
 
         with urlopen(f"{base}/") as resp:
             assert resp.status == 200

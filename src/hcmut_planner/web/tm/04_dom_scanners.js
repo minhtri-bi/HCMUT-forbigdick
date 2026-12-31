@@ -498,20 +498,20 @@
   }
 
   function scoreFallbackDotCode(dotCode, rowOnclick) {
-    const m = MAIN_DOT_RE.exec(dotCode);
+    const norm = normalizeDotCode(dotCode), m = MAIN_DOT_RE.exec(norm);
     if (!m) return -1;
-    const termNum = Number(m[1]) || 0;
-    const roundToken = m[2].toUpperCase();
-    let roundRank = 10;
-    if (roundToken === "HC") roundRank = 35;
-    else if (roundToken === "BS") roundRank = 30;
-    else if (m[3]) roundRank = 10 + Number(m[3]);
-    let openBonus = 0;
-    const oc = String(rowOnclick || "");
-    if (/getLichDangKyByDotDKId\s*\([^,]+,[^,]+,[^,]+,\s*(?:false|0|''|"")/i.test(oc)) {
-      openBonus = 100000;
+    const token = m[2].toUpperCase(), plain = /^(?:BS|HC|DC|NC)(\d*)$/.exec(token), compound = /^D(\d+)(?:_(BS|HC|DC)(\d*))?$/.exec(token);
+    let roundRank = -1;
+    if (plain) {
+      const num = Number(plain[1]) || 1;
+      roundRank = (token.startsWith("BS") ? 400 : token.startsWith("NC") ? 100 : 300) + Math.min(num, 99);
+    } else if (compound) {
+      const dNum = Math.min(Number(compound[1]) || 0, 9);
+      roundRank = compound[2] === "BS" ? 400 + Math.min(Number(compound[3]) || 1, 99) : 200 + dNum * 10 + (compound[2] ? 1 : 0);
     }
-    return openBonus + termNum * 100 + roundRank;
+    if (roundRank < 0) return -1;
+    const openBonus = /getLichDangKyByDotDKId\s*\([^,]+,[^,]+,[^,]+,\s*(?:false|0|''|"")/i.test(String(rowOnclick || "")) ? 1000000 : 0;
+    return openBonus + (Number(m[1]) || 0) * 1000 + roundRank;
   }
 
   function getRowJoinedText(tr) {
@@ -612,7 +612,8 @@
         DOT_CODE_FIND_RE.lastIndex = 0;
         let match;
         while ((match = DOT_CODE_FIND_RE.exec(rowTxt)) !== null) {
-          codes.push(match[1].toUpperCase());
+          const code = normalizeDotCode(match[1]);
+          if (code) codes.push(code);
         }
         if (codes.length === 0) continue;
 
@@ -628,12 +629,12 @@
             if (!codes[c].startsWith(wantedTermPrefix)) continue;
             const tier = rowLockInfo.closed ? 1 : 2;
             const sc = Math.max(0, scoreFallbackDotCode(codes[c], oc));
-            if (tier > bestTier || (tier === bestTier && sc > bestScore)) {
-              bestTier = tier;
-              bestScore = sc;
-              bestRow = tr;
-              bestDotCode = codes[c];
-            }
+             if (tier > bestTier || (tier === bestTier && sc > bestScore)) {
+               bestTier = tier;
+               bestScore = sc;
+               bestRow = tr;
+               bestDotCode = normalizeDotCode(codes[c]);
+             }
           }
         }
 
@@ -644,7 +645,7 @@
               bestTier = 0;
               bestScore = sc;
               bestRow = tr;
-              bestDotCode = codes[c];
+              bestDotCode = normalizeDotCode(codes[c]);
             }
           }
         }
@@ -655,9 +656,8 @@
         for (let i = 0; i < rows.length; i++) {
           DOT_CODE_FIND_RE.lastIndex = 0;
           const mAny = DOT_CODE_FIND_RE.exec(getRowJoinedText(rows[i]));
-          if (mAny) {
+          if (mAny && (bestDotCode = normalizeDotCode(mAny[1]))) {
             bestRow = rows[i];
-            bestDotCode = mAny[1].toUpperCase();
             break;
           }
         }

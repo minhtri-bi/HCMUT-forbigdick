@@ -1,5 +1,5 @@
   const APP_ID = "bk-plan-dkmh-highlighter";
-  const SCRIPT_VERSION = "1.2.7";
+  const SCRIPT_VERSION = "1.2.8";
   const STORAGE_KEY = "bkplan_dkmh_targets_v1";
   const CUSTOM_HOSTS_STORAGE_KEY = "bkplan_allowed_hosts_v1";
   const HUD_ID = "bkplan-tm-hud";
@@ -17,8 +17,10 @@
   // Shared course/dot/screen patterns used across read-only guards, parsers, and DOM scanners
   const COURSE_CODE_EXACT_RE = /^[A-Z]{2}\d{3}[0-9A-Z]$/;
   const COURSE_CODE_FIND_RE = /\b([A-Z]{2}\d{3}[0-9A-Z])\b/;
-  const DOT_CODE_FIND_RE = /\b((?:HK|DT)\d{3}_[A-Z0-9]+)\b/gi;
-  const DOT_CODE_TEST_RE = /\b(?:HK|DT)\d{3}_[A-Z0-9]+\b/i;
+  const DOT_CODE_FIND_RE =
+    /(?<![A-Za-z0-9_Đđ])((?:HK|DT)\d{3}_[A-ZĐ0-9]+(?:_[A-ZĐ0-9]+)*)(?![A-Za-z0-9_Đđ])/giu;
+  const DOT_CODE_TEST_RE =
+    /(?<![A-Za-z0-9_Đđ])(?:HK|DT)\d{3}_[A-ZĐ0-9]+(?:_[A-ZĐ0-9]+)*(?![A-Za-z0-9_Đđ])/iu;
   const SCREEN1_DOT_ONCLICK_RE =
     /(?:getLichDangKyByDotDKId|getDanhSachDotDK|ketQuaDangKyView)\s*\(/i;
   const SCREEN2_CTA_EXACT_RE = /^(?:đăng\s*ký\s*\/\s*hiệu\s*chỉnh|hiệu\s*chỉnh\s*đăng\s*ký)$/i;

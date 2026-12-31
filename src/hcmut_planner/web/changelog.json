@@ -1,5 +1,15 @@
 [
   {
+    "id": "2026-12-31-tro-ly-dkmh-nhan-dien-du-dot",
+    "deployed_at": "2026-12-31T15:56:13+07:00",
+    "title": "Trợ lý ĐKMH nhận diện đủ Đợt đăng ký",
+    "bullets": [
+      "Trợ lý Tampermonkey: nhận diện đúng mã Đợt ĐKMH có ký tự Đ, ĐC/HC/BS đánh số và các đợt D ghép để tô sáng đúng lựa chọn cho sinh viên.",
+      "Trợ lý Tampermonkey: ưu tiên đợt mở mới nhất theo thứ tự học kỳ và vòng đăng ký, giảm nguy cơ mở nhầm đợt khi MyBK hiển thị nhiều dòng."
+    ],
+    "updates_tm_script": true
+  },
+  {
     "id": "2026-12-31-mybk-monitor-va-seat-radar-o",
     "deployed_at": "2026-12-31T15:55:44+07:00",
     "title": "MyBK Monitor và Seat Radar ổn định hơn",

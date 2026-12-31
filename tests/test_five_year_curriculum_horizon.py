@@ -1029,12 +1029,12 @@ if (h.suggestedSemesterForCohortYear(2021, 8) !== 7) throw new Error("K2021 4yr 
     assert m_css and m_sfx and m_app
     assert m_css.group(1) == m_sfx.group(1) == m_app.group(1)
 
-    # 3. Userscript version 1.2.7 synced & exactly one .click( inside safeReadOnlyInteract
+    # 3. Userscript version 1.2.8 synced & exactly one .click( inside safeReadOnlyInteract
     m_meta_ver = re.search(r"@version\s+(\S+)", userscript)
     m_script_ver = re.search(r'SCRIPT_VERSION\s*=\s*["\']([^"\']+)["\']', userscript)
     m_expected_ver = re.search(r'TM_EXPECTED_VERSION\s*=\s*["\']([^"\']+)["\']', app_js)
     assert m_meta_ver and m_script_ver and m_expected_ver
-    assert m_meta_ver.group(1) == m_script_ver.group(1) == m_expected_ver.group(1) == "1.2.7"
+    assert m_meta_ver.group(1) == m_script_ver.group(1) == m_expected_ver.group(1) == "1.2.8"
     assert userscript.count(".click(") == 1
 
     # 4. DESIGN.md has 0 dead slash-paths (every file-like path exists relative to repo root)
