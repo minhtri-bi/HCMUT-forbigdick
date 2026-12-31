@@ -1112,3 +1112,37 @@ def test_dynamic_defaults_preserve_explicit_hk262_across_owners() -> None:
         assert demo_ws.term == expected_term
         assert demo_ws.active_term == expected_prev
         assert expected_term in demo_ws.dot_dk_name
+
+
+def test_now_vn_iso_and_parse_vn_datetime_ssot_offsets_and_aliases() -> None:
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from hcmut_planner.app import radar_manager
+    from hcmut_planner.domain.calendar_math import now_vn_iso, parse_vn_datetime
+    from hcmut_planner.mybk import seat_radar
+    from hcmut_planner.planner import upgrade_radar
+
+    assert radar_manager._now_vn_iso is now_vn_iso
+    assert seat_radar._now_vn_iso is now_vn_iso
+    assert upgrade_radar._now_vn_iso is now_vn_iso
+
+    naive = datetime(2026, 12, 8, 9, 30, 15)
+    utc_dt = datetime(2026, 12, 8, 2, 30, 15, tzinfo=UTC)
+    tokyo_dt = datetime(2026, 12, 8, 11, 30, 15, tzinfo=timezone(timedelta(hours=9)))
+    assert now_vn_iso(naive) == "2026-12-08T09:30:15+07:00"
+    assert now_vn_iso(utc_dt) == "2026-12-08T09:30:15+07:00"
+    assert now_vn_iso(tokyo_dt) == "2026-12-08T09:30:15+07:00"
+
+    p_off = parse_vn_datetime("2026-12-08T10:00:00+09:00")
+    assert p_off is not None and p_off.hour == 8 and p_off.utcoffset() == timedelta(hours=7)
+    p_z = parse_vn_datetime("2026-12-08T01:00:00Z")
+    assert p_z is not None and p_z.hour == 8 and p_z.utcoffset() == timedelta(hours=7)
+    p_naive = parse_vn_datetime("2026-12-08 10:15:00")
+    assert p_naive is not None and (p_naive.hour, p_naive.minute) == (10, 15)
+    p_date = parse_vn_datetime("2026-12-08", default_hour=8, default_minute=30)
+    assert p_date is not None and (p_date.hour, p_date.minute) == (8, 30)
+    p_vn = parse_vn_datetime("09:30 08/12/2026")
+    assert p_vn is not None and (p_vn.day, p_vn.month, p_vn.hour, p_vn.minute) == (8, 12, 9, 30)
+    p_fb = parse_vn_datetime("not-a-date", fallback="08/12/2026 09:45")
+    assert p_fb is not None and (p_fb.day, p_fb.month, p_fb.hour, p_fb.minute) == (8, 12, 9, 45)
+    assert parse_vn_datetime("bad", fallback="also-bad") is None

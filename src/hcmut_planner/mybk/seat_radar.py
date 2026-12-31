@@ -36,6 +36,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
+from ..domain.calendar_math import now_vn_iso as _now_vn_iso
 from ..domain.models import (
     PublicSectionSeat,
     SeatAlertEvent,
@@ -117,10 +118,6 @@ def _enqueue_discord_webhook(
     if health_monitor is not None and hasattr(health_monitor, "enqueue_discord_webhook"):
         return bool(health_monitor.enqueue_discord_webhook(url, payload))
     return enqueue_shared_discord_webhook(url, payload)
-
-
-def _now_vn_iso() -> str:
-    return datetime.now(VN_TZ).isoformat(timespec="seconds")
 
 
 def _section_to_public_seat(

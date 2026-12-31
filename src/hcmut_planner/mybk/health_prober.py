@@ -24,6 +24,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
+from ..domain.calendar_math import parse_vn_datetime as _domain_parse_vn_datetime
+
 logger = logging.getLogger(__name__)
 
 VN_TZ = timezone(timedelta(hours=7))
@@ -179,18 +181,16 @@ def classify_body(snippet: str) -> str:
 
 
 def parse_vn_datetime(raw: str, fallback: str) -> datetime:
-    """Parse an ISO-8601 datetime string in UTC+7 (Asia/Ho_Chi_Minh), falling back safely."""
-    for candidate in (raw.strip(), fallback.strip()):
-        if not candidate:
-            continue
-        try:
-            dt = datetime.fromisoformat(candidate)
-        except ValueError:
-            continue
-        if dt.tzinfo is None:
-            return dt.replace(tzinfo=VN_TZ)
-        return dt.astimezone(VN_TZ)
-    return datetime.fromisoformat(DEFAULT_PEAK_START).astimezone(VN_TZ)
+    """Parse an ISO-8601/Vietnamese datetime in UTC+7, falling back safely."""
+    parsed = _domain_parse_vn_datetime(raw, fallback=fallback)
+    if parsed is not None:
+        return parsed
+    default_dt = _domain_parse_vn_datetime(DEFAULT_PEAK_START)
+    return (
+        default_dt
+        if default_dt is not None
+        else datetime.fromisoformat(DEFAULT_PEAK_START).astimezone(VN_TZ)
+    )
 
 
 def _is_allowed_probe_url(url: str) -> bool:

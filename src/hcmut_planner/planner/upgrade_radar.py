@@ -14,9 +14,9 @@ from __future__ import annotations
 import secrets
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import timedelta, timezone
 from typing import Any
 
+from ..domain.calendar_math import now_vn_iso as _now_vn_iso
 from ..domain.models import (
     InteractiveFilter,
     PublicSectionSeat,
@@ -61,14 +61,7 @@ from .rubric import (
     score_plan_rubric,
 )
 
-VN_TZ = timezone(timedelta(hours=7))
 _PILLAR_SHORT_LABELS: dict[str, str] = {p["id"]: p["short_label"] for p in PLAN_RANKING_PILLARS}
-
-
-def _now_vn_iso() -> str:
-    from datetime import datetime
-
-    return datetime.now(VN_TZ).isoformat(timespec="seconds")
 
 
 def _extract_baseline_groups(baseline_cluster: dict[str, Any]) -> dict[str, str]:

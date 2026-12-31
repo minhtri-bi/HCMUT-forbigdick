@@ -939,3 +939,21 @@ def test_webapp_per_session_ctdt_tkb_ram_cache_isolation(
     st.start_scan(mode="credentials", username="bob", password="pw")
     _wait_done()
     assert seen_cached_args[-1] is None
+
+
+def test_health_prober_parse_vn_datetime_delegates_and_keeps_fallback() -> None:
+    from datetime import timedelta
+
+    from hcmut_planner.mybk import health_prober
+
+    dt_off = health_prober.parse_vn_datetime(
+        "2026-12-08T10:00:00+09:00", "2026-12-08T09:00:00+07:00"
+    )
+    assert (dt_off.hour, dt_off.minute) == (8, 0)
+    assert dt_off.utcoffset() == timedelta(hours=7)
+
+    dt_vn = health_prober.parse_vn_datetime("bad", "08/12/2026 09:15")
+    assert (dt_vn.day, dt_vn.month, dt_vn.hour, dt_vn.minute) == (8, 12, 9, 15)
+
+    dt_def = health_prober.parse_vn_datetime("bad", "also-bad")
+    assert dt_def.utcoffset() == timedelta(hours=7)

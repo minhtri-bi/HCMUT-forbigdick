@@ -18,6 +18,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 
 from ..catalog.matcher import lookup_catalog_course, search_all_catalog_courses
+from ..domain.calendar_math import now_vn_iso as _now_vn_iso
 from ..domain.models import (
     InteractiveFilter,
     RadarCampusPref,
@@ -75,10 +76,6 @@ _RADAR_CROWD_FRESH_SKIP_SECONDS = 20.0
 _RADAR_GROUP_LOOKUP_COOLDOWN_SECONDS = 5.0
 _RADAR_COURSE_CODE_RE = re.compile(r"^[A-Z0-9]{4,10}$")
 _VN_TZ = timezone(timedelta(hours=7))
-
-
-def _now_vn_iso() -> str:
-    return datetime.now(_VN_TZ).isoformat(timespec="seconds")
 
 
 def _format_live_slots_label(slots: Sequence[Any]) -> str:

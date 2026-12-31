@@ -382,13 +382,28 @@ def format_hcm_iso(dt: datetime) -> str:
     return h.isoformat(timespec="seconds")
 
 
-def parse_vn_datetime(
+def now_vn_iso(now: datetime | None = None) -> str:
+    """Return second-precision ISO-8601 timestamp in ``Asia/Ho_Chi_Minh`` (+07:00)."""
+    return format_hcm_iso(datetime.now(_HCM_TZ) if now is None else now)
+
+
+def _parse_single_vn_datetime(
     raw: str, *, default_hour: int = 8, default_minute: int = 0
 ) -> datetime | None:
-    """Parse Vietnamese/ISO date-time string into timezone-aware ``Asia/Ho_Chi_Minh`` datetime."""
     text = raw.strip()
     if not text:
         return None
+    if re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", text):
+        try:
+            iso_dt = datetime.fromisoformat(text)
+        except ValueError:
+            iso_dt = None
+        if iso_dt is not None:
+            return (
+                iso_dt.replace(tzinfo=_HCM_TZ)
+                if iso_dt.tzinfo is None
+                else iso_dt.astimezone(_HCM_TZ)
+            )
     m = _VN_DT_RE.search(text)
     if not m:
         return None
@@ -407,6 +422,24 @@ def parse_vn_datetime(
         return datetime(year, month, day, hour, minute, tzinfo=_HCM_TZ)
     except ValueError:
         return None
+
+
+def parse_vn_datetime(
+    raw: str,
+    *,
+    default_hour: int = 8,
+    default_minute: int = 0,
+    fallback: str | None = None,
+) -> datetime | None:
+    """Parse Vietnamese/ISO date-time string into timezone-aware ``Asia/Ho_Chi_Minh`` datetime."""
+    parsed = _parse_single_vn_datetime(
+        raw, default_hour=default_hour, default_minute=default_minute
+    )
+    if parsed is not None or not fallback:
+        return parsed
+    return _parse_single_vn_datetime(
+        fallback, default_hour=default_hour, default_minute=default_minute
+    )
 
 
 __all__ = [
@@ -428,6 +461,7 @@ __all__ = [
     "format_hcm_iso",
     "format_semester_label",
     "format_utc_ical",
+    "now_vn_iso",
     "parse_semester_number",
     "parse_vn_datetime",
     "parse_week_pipe_string",

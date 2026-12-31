@@ -1170,3 +1170,17 @@ def test_all_318_packaged_curricula_disk_and_runtime_invariants():
     assert len(programs["im__quan_ly_cong_nghiep__2020"]["tracks"]) == 2
     assert len(programs["ge__ky_thuat_dia_chat__2020"]["tracks"]) == 4
     assert len(programs["cse__khoa_hoc_may_tinh__2020"]["tracks"]) == 6
+
+
+def test_slugify_domain_and_catalog_boundary_parity() -> None:
+    from hcmut_planner.catalog.course_categories import slugify as catalog_slugify
+    from hcmut_planner.domain.text import slugify as domain_slugify
+
+    assert domain_slugify("") == ""
+    assert catalog_slugify("") == "unknown"
+    for label in (
+        "Khoa Khoa học & Kỹ thuật Máy tính",
+        "Kỹ thuật Cơ khí — Chương trình Tiên tiến",
+        "Điện - Điện tử (CTĐT 2024)",
+    ):
+        assert catalog_slugify(label) == domain_slugify(label)
