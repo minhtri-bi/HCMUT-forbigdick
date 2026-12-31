@@ -59,6 +59,19 @@ Treat snippets, rankings and thin/partial research as leads, not proof. If resea
 ---
 
 
+## 0.6 Deploy latency and branch contract
+
+Production deploys target `main`, not `master`. A push to `main` triggers `.github/workflows/ci.yml` on `windows-latest`.
+
+The CI gate runs the full locked pytest suite after structural, format, lint, type, bundle, and Node checks. Observed baseline on 2026-12-17: `892 passed`; pytest took `256.08s`, and the complete CI run took about `4m44s`. Treat full pytest as the primary deploy latency source. Do not run the same full suite twice when a matching CI run is already green.
+
+Railway deploys separately from GitHub Actions through `railway.json`: Docker build, app startup, then `/health` readiness. The configured health-check timeout is 60 seconds, with up to 10 restart attempts. Report deployment complete only after Railway reports a healthy deployment or the production health endpoint confirms it.
+
+Docker cache caveat: `Dockerfile` copies `src` before `uv sync`, so source edits invalidate the dependency-install layer. Runtime dependencies also include Playwright although cloud mode does not launch a browser. Consider BuildKit cache mounts, dependency-layer reordering, or splitting optional dependencies only after measuring the benefit.
+
+When deploying, check the target branch, reuse a green CI result, batch related commits, and distinguish CI wait time from Railway build and health-check time. Never call a deploy complete from a successful push alone.
+
+
 ## 1. Mandatory Deploy Changelog Rule (`src/hcmut_planner/web/changelog.json`)
 
 Every user-facing feature, bug fix, or unique update prepared for deployment to `main` **MUST** add a concrete, student-facing entry to `src/hcmut_planner/web/changelog.json` using the repository CLI helper:
@@ -186,3 +199,29 @@ Whenever a user reports a bug or requests a rule using one concrete example, **a
   uv run python scripts/refresh_graphify.py check-fresh
   ```
 - Keep `.graphify/` and `graphify-out/` strictly outside Git (enforced in `.gitignore`). Never run `graphify install`, upload code graphs, or invoke LLM backends.
+---
+
+## 7. Parallel OMP Worktrees & Substate Coordination
+
+When running multiple OMP sessions concurrently on BK Plan, isolate every task in its own linked worktree and coordinate live file/test overlaps through **Substate** (`~/.local/bin/substate`):
+
+- **Non-interactive shell environment on `acer`**: Prepend `PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"` before invoking `uv`, `graphify`, `substate`, or `node`.
+- **Worktree isolation**: Always branch from fresh `origin/main` into `/home/minhtri/workspaces/worktrees/bkplan-<task>`:
+  ```bash
+  git fetch origin
+  git worktree add /home/minhtri/workspaces/worktrees/bkplan-<task> -b <type>/<task> origin/main
+  ```
+  Never share a single checkout between concurrent OMP sessions.
+- **Substate session lifecycle** (run inside the task worktree):
+  1. Start (and update when changing steps): `substate start --doing "<short summary>"`
+  2. Before editing a file: `substate comments <path>`
+  3. Serialize shared/heavy test or bundle commands: `substate run --queue pytest --limit 1 -- uv run pytest -q <tests>`
+  4. Coordinate shared keys or overlapping peers: `substate keys`, `substate set <key> <val>`, `substate tell <branch> "<one line>"`
+  5. Pre-push check: `substate watch --now`
+  6. Retire cleanly before dropping a branch or removing a worktree: `substate end`
+- **Shared-bottleneck serialization**: Only **one** active OMP task at a time may modify shared aggregation files:
+  - `src/hcmut_planner/web/app.js`, `src/hcmut_planner/web/styles.css`, `src/hcmut_planner/web/bkplan-dkmh-highlighter.user.js`
+  - `src/hcmut_planner/web/index.html`, `src/hcmut_planner/web/changelog.json`
+  - `src/hcmut_planner/domain/models.py`, `src/hcmut_planner/app/state.py`
+  Coordinate access with a Substate key (e.g., `lock/web-bundle`) or sequence merges through the coordinator.
+- **Dual ledger**: Substate handles live cross-worktree overlap detection, comments, and queue turns. The canonical ledger `/home/minhtri/workspaces/HCMUT-forbigdick/.omp/STATUS.md` remains the durable record for workstream ownership, commit SHAs, push status, and verification evidence.

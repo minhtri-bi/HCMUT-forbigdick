@@ -78,6 +78,15 @@ Rules:
 - Always confirm Graphify findings against direct source reads (AST edges can miss dynamic dispatch or dict-driven callbacks).
 - Keep `.graphify/` and `graphify-out/` strictly gitignored; never run `graphify install` or start background MCP/watcher processes.
 
+Consult [references/architecture_graph_map.md](references/architecture_graph_map.md) for the current 6-layer file structure, Graphify God-Nodes, `MAX_SOURCE_LINES = 2000` hotspots, and parallel OMP safe-slicing matrix.
+
+## 3.1 Parallel OMP & Substate Workflow
+
+When multiple OMP agents run in parallel on BK Plan (see `AGENTS.md` §7):
+1. **Isolate worktrees**: Create `/home/minhtri/workspaces/worktrees/bkplan-<task>` from `origin/main`; never edit a shared checkout concurrently.
+2. **Coordinate with Substate**: Inside the worktree, run `substate start --doing "<short task>"`, inspect `substate comments <path>` before edits, serialize heavy runs with `substate run --queue pytest --limit 1 -- ...`, run `substate watch --now` before pushing, and always run `substate end` before removing the worktree.
+3. **Avoid shared bottlenecks**: Sequence edits to `web/app.js`, `web/styles.css`, `web/bkplan-dkmh-highlighter.user.js`, `web/index.html`, `web/changelog.json`, `domain/models.py`, and `app/state.py` via Substate keys (e.g., `lock/web-bundle`) or coordinator merge order.
+
 ## 4. Verification
 
 
